@@ -600,6 +600,15 @@ fn slow_terminal_gets_256_colors_while_moving() {
             .iter()
             .any(|c| matches!(c.bg, Color::Rgb(..)) && c.symbol() == "▀")
     };
+    // The same if it accepts all at once, but is behind.
+    let mut b = rig("t ");
+    let ms = Duration::from_millis;
+    for by in [100, 100, 10, 100, 100] {
+        b.app.terminal_behind(ms(by));
+    }
+    assert!(b.app.draw_full_color());
+    b.app.terminal_behind(ms(100));
+    assert!(!b.app.draw_full_color());
     // Paused: 24-bit again. Playing on: 256 at once.
     r.keys(" ");
     assert!(r.app.draw_full_color());

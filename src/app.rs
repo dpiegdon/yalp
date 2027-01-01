@@ -23,6 +23,8 @@ const MESSAGE: Duration = Duration::from_secs(4);
 const SLOW_FRAME: Duration = Duration::from_millis(25);
 /// So much waiting for slow frames, with few fast ones between, is a lag.
 const LAG: Duration = Duration::from_millis(500);
+/// A terminal that is this far behind several times in a row lags, too.
+const BEHIND: Duration = Duration::from_millis(60);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -332,6 +334,7 @@ pub struct App {
     /// The terminal is too slow for moving pictures in 24-bit.
     lagging: bool,
     lag: Duration,
+    times_behind: u32,
     pub full_color_supported: bool,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
@@ -415,6 +418,7 @@ impl App {
             auto_color: wish != "24bit",
             lagging: false,
             lag: Duration::ZERO,
+            times_behind: 0,
             full_color_supported,
             reading: None,
             clipped: 0,
@@ -763,11 +767,17 @@ impl App {
         self.full_color && !(self.lagging && self.busy())
     }
 
+    /// Whether it matters now if the terminal keeps up.
+    pub fn watch_terminal(&self) -> bool {
+        let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
+        self.auto_color && self.draw_full_color() && self.busy() && spectrum
+    }
+
     /// Told after each frame how long the terminal took to accept it.
     pub fn frame_sent(&mut self, took: Duration) {
-        let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
-        if !(self.auto_color && self.draw_full_color() && self.busy() && spectrum) {
+        if !self.watch_terminal() {
             self.lag = Duration::ZERO;
+            self.times_behind = 0;
             return;
         }
         if took > SLOW_FRAME {
@@ -777,6 +787,24 @@ impl App {
             self.lag = self.lag.saturating_sub(SLOW_FRAME * 2);
         }
         if self.lag >= LAG {
+            self.terminal_lags();
+        }
+    }
+
+    /// Told now and then how far the terminal is behind what it accepted.
+    pub fn terminal_behind(&mut self, by: Duration) {
+        self.times_behind = if by > BEHIND {
+            self.times_behind + 1
+        } else {
+            0
+        };
+        if self.times_behind >= 3 || by > BEHIND * 10 {
+            self.terminal_lags();
+        }
+    }
+
+    fn terminal_lags(&mut self) {
+        if self.watch_terminal() {
             self.lagging = true;
             self.say("slow terminal: 256 colours while moving (C: always 24-bit)");
         }

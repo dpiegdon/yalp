@@ -223,6 +223,48 @@ impl<W: Write> Write for Timed<W> {
     }
 }
 
+/// Finds out how far the terminal is behind. Many accept output at once and
+/// work through it later, so ask for something and see how long the answer
+/// takes: it comes after all that was sent before.
+struct Probe {
+    /// How long an answer takes when there is nothing else to do.
+    idle: Option<Duration>,
+    /// When to ask again, while watching.
+    next: Option<Instant>,
+    answers: bool,
+}
+
+impl Probe {
+    const EVERY: Duration = Duration::from_millis(500);
+
+    /// Input that arrives meanwhile is kept. Gives up after 2 s.
+    fn ask() -> Option<Duration> {
+        let start = Instant::now();
+        cursor::position().ok().map(|_| start.elapsed())
+    }
+
+    fn before_frame(&mut self, watch: bool) {
+        if !watch || !self.answers {
+            self.next = None;
+        } else if self.next.is_none() {
+            let took = Self::ask();
+            self.answers = took.is_some();
+            self.idle = self.idle.into_iter().chain(took).min();
+            self.next = Some(Instant::now() + Self::EVERY);
+        }
+    }
+
+    fn after_frame(&mut self) -> Option<Duration> {
+        if self.next? > Instant::now() {
+            return None;
+        }
+        // No answer, though there was one before: far behind.
+        let took = Self::ask().unwrap_or(Duration::MAX);
+        self.next = Some(Instant::now() + Self::EVERY);
+        Some(took.saturating_sub(self.idle?))
+    }
+}
+
 fn run(mut app: App) -> io::Result<()> {
     let writing = Rc::new(Cell::new(Duration::ZERO));
     let out = Timed {
@@ -231,6 +273,11 @@ fn run(mut app: App) -> io::Result<()> {
     };
     let out = BufWriter::with_capacity(1 << 16, out);
     let mut term = Terminal::new(CrosstermBackend::new(out))?;
+    let mut probe = Probe {
+        idle: None,
+        next: None,
+        answers: true,
+    };
     let mut reading = true;
     let mut next_frame = Instant::now();
     while !app.quit {
@@ -254,6 +301,9 @@ fn run(mut app: App) -> io::Result<()> {
             app.dirty = true;
         }
         app.tick();
+        if app.dirty {
+            probe.before_frame(app.watch_terminal());
+        }
         let now = Instant::now();
         if app.dirty && now >= next_frame {
             app.dirty = false;
@@ -267,6 +317,9 @@ fn run(mut app: App) -> io::Result<()> {
             let took = now.elapsed();
             next_frame = now + took + took.min(Duration::from_millis(200));
             app.frame_sent(writing.get());
+            if let Some(behind) = probe.after_frame() {
+                app.terminal_behind(behind);
+            }
         }
         let mut wait = app.patience();
         if reading {
