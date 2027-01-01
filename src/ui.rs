@@ -674,7 +674,7 @@ fn help(buf: &mut Buffer, area: Rect) {
             break;
         }
         let (x, y) = (r.x + 1 + c as u16 * cw, r.y + 1 + row as u16);
-        buf.set_stringn(x + 1, y, key, 14, bg.fg(CURSOR));
-        buf.set_stringn(x + 15, y, what, (cw - 15) as usize, bg);
+        buf.set_stringn(x + 1, y, key, 15, bg.fg(CURSOR));
+        buf.set_stringn(x + 17, y, what, (cw - 17) as usize, bg);
     }
 }

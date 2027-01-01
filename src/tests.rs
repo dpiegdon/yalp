@@ -155,6 +155,8 @@ fn vim_keys_select() {
     assert_eq!(r.app.focus, 1);
     r.keys("a");
     assert_eq!(r.app.sel, Some((0, 10000)));
+    r.keys("$^");
+    assert_eq!((r.app.cursor, r.app.sel), (0, None));
     r.keys("$0");
     assert_eq!((r.app.cursor, r.app.sel), (0, None));
 }
