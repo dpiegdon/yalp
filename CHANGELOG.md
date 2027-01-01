@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2027-01-01
 
 ### Changed
 - Spectrograms use 256 colours whenever the view rolls with the playhead, and
