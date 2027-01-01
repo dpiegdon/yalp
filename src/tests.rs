@@ -345,6 +345,98 @@ fn skip_depends_on_zoom() {
     assert_eq!((r.app.cursor, r.app.playhead), (250, None));
 }
 
+#[test]
+fn spectrogram_shows_tones_where_they_belong() {
+    use ratatui::style::Color;
+    let n = 48000;
+    let tone = |f: f64, i: usize| {
+        ((i as f64 * f * std::f64::consts::TAU / 48000.0).sin() * 20000.0) as i16
+    };
+    // Left: 1 kHz. Right: silence, then 10 kHz.
+    let s: Vec<i16> = (0..n)
+        .flat_map(|i| {
+            let right = if i < n / 2 { 0 } else { tone(10000.0, i) };
+            [tone(1000.0, i), right]
+        })
+        .collect();
+    let mut r = Rig::new(vec![track("t", 2, 48000, &s)], 110, 40);
+    let wait = |r: &mut Rig| {
+        r.draw();
+        while r.app.spectrum.pending() {
+            r.app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        r.draw();
+    };
+    // The brightest pixel in a column of a lane: colour and screen row.
+    let brightest = |r: &Rig, lane: usize, cx: u16| {
+        let top = 2 + r.app.lane_row(lane);
+        let b = r.term.backend().buffer();
+        (top..top + r.app.lanes[lane].height)
+            .flat_map(|y| [(y, b[(X + cx, y)].fg), (y, b[(X + cx, y)].bg)])
+            .filter_map(|(y, c)| match c {
+                Color::Indexed(i) => Some((i, y)),
+                Color::Rgb(_, g, _) => Some((g, y)),
+                _ => None,
+            })
+            .max()
+            .unwrap()
+    };
+    r.keys("T");
+    wait(&mut r);
+    let text = r.draw();
+    let row = |label: &str, nth: usize| {
+        text.lines()
+            .enumerate()
+            .filter(|(_, l)| l.chars().skip(10).collect::<String>().starts_with(label))
+            .nth(nth)
+            .unwrap()
+            .0 as u16
+    };
+    assert!(brightest(&r, 0, 30).1.abs_diff(row("1k", 0)) <= 1, "{text}");
+    assert!(
+        brightest(&r, 1, 80).1.abs_diff(row("10k", 1)) <= 1,
+        "{text}"
+    );
+    assert!(
+        [0, 16].contains(&brightest(&r, 1, 20).0),
+        "silence is black"
+    );
+    // What the mouse points at is named. The tone is at -4.3 dB.
+    let y = brightest(&r, 1, 80).1;
+    r.mouse(MouseEventKind::Moved, X + 80, y, NONE);
+    let reading = r.app.reading.clone().unwrap();
+    assert!(
+        reading.ends_with("-4 dB") || reading.ends_with("-5 dB"),
+        "{reading}"
+    );
+    // Linear: 10 of 24 kHz is a bit below the middle.
+    r.keys("y");
+    let (top, h) = (2 + r.app.lane_row(1), r.app.lanes[1].height);
+    let want = top as f64 + h as f64 * (1.0 - 10.0 / 24.0);
+    assert!((brightest(&r, 1, 80).1 as f64 - want).abs() <= 1.5);
+    // Any combination of views, zoom and size has to hold up.
+    for k in [
+        "T",
+        "t",
+        "+++",
+        "e",
+        "z",
+        "y",
+        "{{{{{{{{{{{{",
+        "a",
+        "m",
+        ">>",
+        "<",
+        "T",
+        "T",
+        "=",
+    ] {
+        r.keys(k);
+        wait(&mut r);
+    }
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {

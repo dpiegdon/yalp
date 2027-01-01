@@ -1,8 +1,9 @@
 //! Drawing. Also records what is where, so that the mouse can find it.
 
 use crate::{
-    app::{Action, App, Hit, Play, HELP, MIN_LANE},
+    app::{Action, App, Hit, Play, View, HELP, MIN_LANE},
     peaks,
+    spectrum::{self, Axis, Key},
     wav::Format,
     Track,
 };
@@ -12,6 +13,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     Frame,
 };
+use std::sync::OnceLock;
 
 const WAVES: [Color; 6] = [
     Color::Indexed(75),
@@ -28,6 +30,45 @@ const SELECTED: Color = Color::Indexed(24);
 const CURSOR: Color = Color::Indexed(228);
 const PLAYHEAD: Color = Color::Indexed(203);
 const BUTTON: Color = Color::Indexed(236);
+
+/// Distance between the brightest colour and black in spectrograms.
+pub const RANGE_DB: f32 = 90.0;
+/// From black to white, always getting brighter, and staying clear of the
+/// colours of cursor and playhead.
+const HEAT: [(u8, u8, u8); 6] = [
+    (0, 0, 0),
+    (12, 16, 80),
+    (16, 60, 170),
+    (10, 145, 210),
+    (110, 220, 225),
+    (255, 255, 255),
+];
+const HEAT_256: [u8; 14] = [16, 17, 18, 19, 25, 26, 32, 38, 44, 80, 116, 152, 195, 231];
+
+/// Colour for a level between 0 and 1.
+fn heat(t: f32, full_color: bool) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    if !full_color {
+        return Color::Indexed(HEAT_256[(t * (HEAT_256.len() - 1) as f32).round() as usize]);
+    }
+    let x = t * (HEAT.len() - 1) as f32;
+    let i = (x as usize).min(HEAT.len() - 2);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * (x - i as f32)).round() as u8;
+    let (a, b) = (HEAT[i], HEAT[i + 1]);
+    Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
+}
+
+fn full_color() -> bool {
+    static FULL: OnceLock<bool> = OnceLock::new();
+    *FULL.get_or_init(|| {
+        let var = |n| std::env::var(n).unwrap_or_default();
+        match var("YALP_COLORS").as_str() {
+            "24bit" => true,
+            "256" => false,
+            _ => matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"),
+        }
+    })
+}
 
 /// Just wide enough for the buttons and the longest sample value.
 fn gutter_width(app: &App) -> u16 {
@@ -73,13 +114,24 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
 }
 
-/// Share the screen equally, as long as every lane stays usable.
+/// Share the screen, as long as every lane stays usable. Spectrograms need
+/// more rows than waves to be readable.
 fn auto_heights(app: &mut App) {
-    let n = app.lanes.len() as u16;
-    let room = app.wave.height.saturating_sub(app.tracks.len() as u16 + n);
-    let (each, extra) = (room / n, room % n);
-    for (i, l) in app.lanes.iter_mut().enumerate() {
-        l.height = (each + ((i as u16) < extra) as u16).max(MIN_LANE + 1);
+    let taken = app.tracks.len() + app.lanes.len();
+    let mut room = (app.wave.height as usize).saturating_sub(taken);
+    let weight = |v: View| if v == View::Wave { 1 } else { 2 };
+    let mut weights: usize = app.lanes.iter().map(|l| weight(l.view)).sum();
+    for l in &mut app.lanes {
+        // A share of what is left, rounded up, leaves no rows over.
+        let share = (room * weight(l.view)).div_ceil(weights);
+        room -= share;
+        weights -= weight(l.view);
+        let min = if l.view == View::Wave {
+            MIN_LANE + 1
+        } else {
+            8
+        };
+        l.height = (share as u16).max(min);
     }
 }
 
@@ -267,12 +319,14 @@ fn selected(app: &App, cell: u16, a: u64, b: u64) -> bool {
 }
 
 fn tracks(buf: &mut Buffer, app: &mut App) {
+    request_spectrum(app);
     let view = app.wave;
     let to_screen = |row: u16| {
         let y = row.checked_sub(app.vscroll)?;
         (y < view.height).then_some(view.y + y)
     };
     let mut hits = Vec::new();
+    let mut reading = None;
     for i in 0..app.lanes.len() {
         let lane = &app.lanes[i];
         let top = app.lane_row(i);
@@ -309,9 +363,23 @@ fn tracks(buf: &mut Buffer, app: &mut App) {
         } else {
             Color::Indexed(240)
         };
-        wave(buf, app, i, color, &rows);
+        // Rows for the wave, above those for the spectrogram.
+        let split = match lane.view {
+            View::Wave => lane.height,
+            View::Both if lane.height >= 4 => (lane.height / 3).max(2),
+            _ => 0,
+        };
+        let (upper, mut lower): (Vec<_>, Vec<_>) = rows.into_iter().partition(|(r, _)| *r < split);
+        if !upper.is_empty() {
+            wave(buf, app, i, color, split, &upper);
+        }
+        if !lower.is_empty() {
+            lower.iter_mut().for_each(|(r, _)| *r -= split);
+            reading = reading.or(spectrogram(buf, app, i, lane.height - split, &lower));
+        }
     }
     app.hits.extend(hits);
+    app.reading = reading;
 }
 
 fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<(Rect, Hit)>) {
@@ -340,6 +408,15 @@ fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<
             };
             let style = Style::new().fg(if focused { Color::White } else { TEXT });
             put(buf, 1, y, &name, style);
+            if lane.height >= 3 {
+                let label = match lane.view {
+                    View::Wave => " ~ ",
+                    View::Spectrum => " ▒ ",
+                    View::Both => " ~▒",
+                };
+                put(buf, 5, y, label, Style::new().fg(TEXT).bg(BUTTON));
+                hits.push((Rect::new(5, y, 3, 1), Hit::View(i)));
+            }
             // No row of its own for the value: squeeze it in here, if it fits.
             if let (true, Some(raw)) = (lane.height < 3, raw) {
                 if width(&name) + width(&raw) + 3 <= app.wave.x {
@@ -408,12 +485,12 @@ impl Canvas {
     }
 }
 
-fn wave(buf: &mut Buffer, app: &App, i: usize, color: Color, rows: &[(u16, u16)]) {
+fn wave(buf: &mut Buffer, app: &App, i: usize, color: Color, height: u16, rows: &[(u16, u16)]) {
     let view = app.wave;
     let lane = &app.lanes[i];
     let track = &app.tracks[lane.track];
     let wav = &track.wav;
-    let (w, h) = (view.width as usize, lane.height as usize);
+    let (w, h) = (view.width as usize, height as usize);
     let mut canvas = Canvas {
         w,
         h,
@@ -538,6 +615,129 @@ fn wave(buf: &mut Buffer, app: &App, i: usize, color: Color, rows: &[(u16, u16)]
     }
 }
 
+/// First spectrogram column on screen. They are two dots wide, like a cell.
+fn first_column(app: &App) -> i64 {
+    app.first_dot().div_euclid(2)
+}
+
+fn request_spectrum(app: &mut App) {
+    let (top, bottom) = (app.vscroll, app.vscroll + app.wave.height);
+    let lanes: Vec<(usize, usize)> = (0..app.lanes.len())
+        .filter(|&i| {
+            let row = app.lane_row(i);
+            app.lanes[i].view != View::Wave && row < bottom && row + app.lanes[i].height > top
+        })
+        .map(|i| (app.lanes[i].track, app.lanes[i].ch))
+        .collect();
+    if lanes.is_empty() {
+        return;
+    }
+    let (first, w) = (first_column(app), app.wave.width as i64);
+    // While playing, also what is about to scroll into view.
+    let ahead = if app.play == Play::Playing && app.follow {
+        w / 6
+    } else {
+        0
+    };
+    let width = app.spp * 2.0;
+    let last = ((app.len / width).ceil() as i64).min(first + w + ahead);
+    let wanted: Vec<Key> = (first..last)
+        .flat_map(|k| lanes.iter().map(move |&(track, ch)| Key { track, ch, k }))
+        .collect();
+    app.spectrum.request(width, &wanted);
+}
+
+/// Two pixels per cell: the upper half block in the foreground colour over the
+/// background colour. Returns what is under the mouse.
+fn spectrogram(
+    buf: &mut Buffer,
+    app: &App,
+    i: usize,
+    h: u16,
+    rows: &[(u16, u16)],
+) -> Option<String> {
+    let view = app.wave;
+    let lane = &app.lanes[i];
+    let wav = &app.tracks[lane.track].wav;
+    let axis = Axis {
+        log: app.log_axis,
+        nyquist: wav.rate as f64 / 2.0,
+        pixels: h as usize * 2,
+    };
+    let first = first_column(app);
+    let columns = app
+        .spectrum
+        .columns(lane.track, lane.ch, first..first + view.width as i64);
+    let end = wav.frames as f64 * app.rate / wav.rate as f64 / (app.spp * 2.0);
+    let full = full_color();
+    let quiet = !app.audible(i);
+    let mut bands = Vec::new();
+    let mut bins = 0;
+    let mut reading = None;
+    for (cx, column) in columns.iter().enumerate() {
+        let Some(column) = column else { continue };
+        if (first + cx as i64) as f64 >= end {
+            break;
+        }
+        if bins != column.len() {
+            bins = column.len();
+            bands = axis.bands(bins);
+        }
+        // No colour is free to mark a selection or a muted channel: dim instead.
+        let outside = app
+            .sel
+            .is_some_and(|(a, b)| !selected(app, cx as u16, a, b));
+        let dim = 0.5f32.powi(outside as i32 + quiet as i32);
+        for &(r, y) in rows {
+            let x = view.x + cx as u16;
+            let p = (h - 1 - r) as usize * 2;
+            let db = [p, p + 1].map(|p| spectrum::decibel(spectrum::level(column, bands[p])));
+            let [low, high] =
+                db.map(|d| heat((d - app.brightest + RANGE_DB) / RANGE_DB * dim, full));
+            buf[(x, y)].set_char('▀').set_fg(high).set_bg(low);
+            if (app.mouse.x, app.mouse.y) == (x, y) {
+                let f = axis.freq(p as f64 + 1.0);
+                reading = Some(format!("{} {:.0} dB", hertz(f), db[0].max(db[1])));
+            }
+        }
+    }
+    for (frame, c) in marks(app) {
+        let dot = app.dot_of(frame);
+        if (0..app.dots() as i64).contains(&dot) {
+            for &(_, y) in rows {
+                buf[(view.x + (dot / 2) as u16, y)].set_char('│').set_fg(c);
+            }
+        }
+    }
+    let mut used: Vec<i64> = Vec::new();
+    for f in axis.labels() {
+        let row = h as i64 - 1 - (axis.height(f) / 2.0).floor() as i64;
+        // Leave a row between labels.
+        if used.iter().any(|u| (u - row).abs() < 2) {
+            continue;
+        }
+        if let Some(&(_, y)) = rows.iter().find(|(r, _)| *r as i64 == row) {
+            used.push(row);
+            let text = if f >= 1000.0 {
+                format!("{}k", f / 1000.0)
+            } else {
+                f.to_string()
+            };
+            let style = Style::new().fg(TEXT).bg(Color::Indexed(16));
+            put(buf, view.x, y, &text, style);
+        }
+    }
+    reading
+}
+
+fn hertz(f: f64) -> String {
+    if f >= 1000.0 {
+        format!("{:.2} kHz", f / 1000.0)
+    } else {
+        format!("{f:.0} Hz")
+    }
+}
+
 fn scrollbar(buf: &mut Buffer, app: &mut App) {
     let w = app.wave;
     let y = w.y + w.height;
@@ -592,6 +792,9 @@ fn status(buf: &mut Buffer, app: &App, area: Rect) {
                 t(b),
                 (b - a) as f64 / app.rate
             );
+        }
+        if let Some(r) = &app.reading {
+            s += &format!("  ┊ {r}");
         }
         if app.visual {
             s += "  SELECT";
@@ -676,5 +879,34 @@ fn help(buf: &mut Buffer, area: Rect) {
         let (x, y) = (r.x + 1 + c as u16 * cw, r.y + 1 + row as u16);
         buf.set_stringn(x + 1, y, key, 15, bg.fg(CURSOR));
         buf.set_stringn(x + 17, y, what, (cw - 17) as usize, bg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Brighter must always mean louder, with either number of colours.
+    #[test]
+    fn heat_gets_steadily_brighter() {
+        let luma = |c| {
+            let (r, g, b) = match c {
+                Color::Rgb(r, g, b) => (r, g, b),
+                Color::Indexed(i) => {
+                    let step = |v: u8| if v == 0 { 0 } else { 55 + 40 * v };
+                    let i = i - 16;
+                    (step(i / 36), step(i / 6 % 6), step(i % 6))
+                }
+                _ => unreachable!(),
+            };
+            0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+        };
+        for full in [false, true] {
+            let l: Vec<f32> = (0..=100)
+                .map(|t| luma(heat(t as f32 / 100.0, full)))
+                .collect();
+            assert!(l.windows(2).all(|w| w[0] <= w[1]), "{full} {l:?}");
+            assert!(l[0] == 0.0 && l[100] > 254.0);
+        }
     }
 }

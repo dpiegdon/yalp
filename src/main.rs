@@ -2,6 +2,7 @@ mod app;
 mod audio;
 mod convert;
 mod peaks;
+mod spectrum;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -47,6 +48,7 @@ that works. Press ? inside for the keys.
   -V, --version   show the version
 
 environment:
+  YALP_COLORS     24bit or 256, for spectrograms (default: as COLORTERM says)
   YALP_CONVERTER  use only this converter
   TMPDIR          where converted audio goes (default /var/tmp)
 ";
@@ -198,6 +200,10 @@ fn run(mut app: App) -> io::Result<()> {
             next_frame = now + took + took.min(Duration::from_millis(200));
         }
         let mut wait = app.patience();
+        if reading {
+            // The last part may have been finished since it was drawn.
+            wait = wait.min(Duration::from_millis(30));
+        }
         if app.dirty {
             wait = wait.min(next_frame.saturating_duration_since(Instant::now()));
         }

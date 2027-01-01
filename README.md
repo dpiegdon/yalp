@@ -36,7 +36,12 @@ stored in the file (8-bit samples are shown as -128..127).
 Some terminals keep Shift+mouse or Ctrl+wheel for themselves. Alt+wheel also
 scrolls through time, and every mouse action has a key.
 
-## Not there yet
+## Spectrogram
 
-Spectrogram view. The idea: switchable per channel, drawn with half-block
-characters in 256 colours, computed in the background for the visible part only.
+`t` switches a channel between waveform, spectrogram and both; `T` switches all
+of them. `y` toggles between a logarithmic and a linear frequency axis, `<` and
+`>` make it darker or brighter. Point at it with the mouse to read frequency and
+level (0 dB is a full-scale sine). Taller channels show finer detail.
+
+It uses 24-bit colour if `COLORTERM` is `truecolor` or `24bit`, else 256
+colours. Set `YALP_COLORS=24bit` or `YALP_COLORS=256` to choose yourself.

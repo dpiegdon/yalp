@@ -1,6 +1,6 @@
 //! Application state and everything the user can do to it. Knows nothing about drawing.
 
-use crate::{audio::Engine, Track};
+use crate::{audio::Engine, spectrum::Spectrum, Track};
 use ratatui::{
     crossterm::event::{
         KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -60,6 +60,12 @@ pub enum Action {
     HeightAll(i32),
     HeightAuto,
     Volume(f32),
+    /// Next view for the focused lane, or for all.
+    View,
+    ViewAll,
+    Axis,
+    /// Brightness of spectrograms, in dB.
+    Bright(f32),
     Help,
     Quit,
 }
@@ -91,6 +97,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("M", "clear all mutes and solos"),
     ("[ ]  { }", "channel height: this / all"),
     ("=", "automatic channel heights"),
+    ("", ""),
+    ("t T", "wave / spectrogram / both: this / all"),
+    ("y", "frequency axis: logarithmic / linear"),
+    ("< >", "spectrogram darker / brighter"),
     ("", ""),
     ("+ -", "zoom in / out"),
     ("z Z", "zoom to everything / to selection"),
@@ -168,6 +178,11 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('=') => HeightAuto,
         KeyCode::Char('(') => Volume(-1.0),
         KeyCode::Char(')') => Volume(1.0),
+        KeyCode::Char('t') => View,
+        KeyCode::Char('T') => ViewAll,
+        KeyCode::Char('y') => Axis,
+        KeyCode::Char('<') => Bright(-5.0),
+        KeyCode::Char('>') => Bright(5.0),
         KeyCode::Char('?') | KeyCode::F(1) => Help,
         KeyCode::Char('q') => Quit,
         _ => return None,
@@ -182,6 +197,7 @@ pub enum Hit {
     Ruler,
     Mute(usize),
     Solo(usize),
+    View(usize),
     Gutter(usize),
     Wave(usize),
     Edge(usize),
@@ -202,11 +218,29 @@ pub enum Play {
     Paused(f64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum View {
+    Wave,
+    Spectrum,
+    Both,
+}
+
+impl View {
+    fn next(self) -> View {
+        match self {
+            View::Wave => View::Spectrum,
+            View::Spectrum => View::Both,
+            View::Both => View::Wave,
+        }
+    }
+}
+
 pub struct Lane {
     pub track: usize,
     pub ch: usize,
     pub mute: bool,
     pub solo: bool,
+    pub view: View,
     pub height: u16,
 }
 
@@ -243,6 +277,14 @@ pub struct App {
     pub looping: bool,
     pub follow: bool,
     pub volume: f32,
+
+    pub spectrum: Spectrum,
+    pub log_axis: bool,
+    /// Level in dB that is drawn in the brightest colour.
+    pub brightest: f32,
+    /// Frequency and level under the mouse.
+    pub reading: Option<String>,
+
     clipped: u64,
     pub clip_until: Option<Instant>,
 
@@ -251,7 +293,7 @@ pub struct App {
     pub wave: Rect,
     pub content_rows: u16,
     drag: Option<Drag>,
-    mouse: Position,
+    pub mouse: Position,
     pub hover: Option<usize>,
 
     pub prompt: Option<String>,
@@ -277,13 +319,13 @@ impl App {
                     ch,
                     mute: false,
                     solo: false,
+                    view: View::Wave,
                     height: 4,
                 })
             })
             .collect();
         App {
             engine: Engine::new(tracks.clone(), rate),
-            tracks,
             rate: rate as f64,
             len,
             lanes,
@@ -307,6 +349,10 @@ impl App {
             looping: false,
             follow: true,
             volume: 0.0,
+            spectrum: Spectrum::new(tracks.clone(), rate as f64),
+            log_axis: true,
+            brightest: -10.0,
+            reading: None,
             clipped: 0,
             clip_until: None,
             hits: Vec::new(),
@@ -320,6 +366,7 @@ impl App {
             message: None,
             dirty: true,
             quit: false,
+            tracks,
         }
     }
 
@@ -562,6 +609,7 @@ impl App {
             self.say(&e);
         }
         self.settle(now);
+        self.dirty |= self.spectrum.take_fresh();
         if self.play == Play::Playing {
             let (pos, ended) = self.engine.position();
             self.dirty = true;
@@ -611,8 +659,14 @@ impl App {
     /// How long the main loop may sleep when nothing is typed.
     pub fn patience(&self) -> Duration {
         let busy = self.play == Play::Playing || self.drag == Some(Drag::Select);
-        if busy {
+        let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
+        if busy && spectrum {
+            // Scrolling this is a lot of output. Input is still served at once.
+            Duration::from_millis(33)
+        } else if busy {
             Duration::from_millis(16)
+        } else if spectrum && self.spectrum.pending() {
+            Duration::from_millis(20)
         } else if self.tracks.iter().any(|t| !t.peaks.complete()) {
             Duration::from_millis(30)
         } else if self.message.is_some() || self.clip_until.is_some() {
@@ -813,6 +867,28 @@ impl App {
                 self.volume = (self.volume + d).clamp(-40.0, 20.0);
                 self.engine.set_gain(10f32.powf(self.volume / 20.0));
             }
+            Action::View => self.lanes[self.focus].view = self.lanes[self.focus].view.next(),
+            Action::ViewAll => {
+                let view = self.lanes[self.focus].view.next();
+                self.lanes.iter_mut().for_each(|l| l.view = view);
+            }
+            Action::Axis => {
+                self.log_axis = !self.log_axis;
+                self.say(if self.log_axis {
+                    "logarithmic frequency axis"
+                } else {
+                    "linear frequency axis"
+                });
+            }
+            Action::Bright(d) => {
+                self.brightest = (self.brightest - d).clamp(-80.0, 0.0);
+                let top = self.brightest;
+                let text = format!(
+                    "spectrogram from {:.0} to {top:.0} dB",
+                    top - crate::ui::RANGE_DB
+                );
+                self.say(&text);
+            }
             Action::Help => self.help = true,
             Action::Quit => self.quit = true,
         }
@@ -880,6 +956,8 @@ impl App {
             self.hover = hover;
             self.dirty = true;
         }
+        let over = matches!(hit, Some(Hit::Wave(i)) if self.lanes[i].view != View::Wave);
+        self.dirty |= over || self.reading.is_some();
         if m.kind == MouseEventKind::Moved {
             return;
         }
@@ -958,6 +1036,10 @@ impl App {
             Some(Hit::Solo(i)) => {
                 self.focus = i;
                 self.toggle_solo(i);
+            }
+            Some(Hit::View(i)) => {
+                self.focus = i;
+                self.act(Action::View);
             }
             Some(Hit::Gutter(i)) => self.focus = i,
             Some(Hit::Edge(lane)) => {
