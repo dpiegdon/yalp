@@ -33,17 +33,20 @@ const BUTTON: Color = Color::Indexed(236);
 
 /// Distance between the brightest colour and black in spectrograms.
 pub const RANGE_DB: f32 = 90.0;
-/// From black to white, always getting brighter, and staying clear of the
-/// colours of cursor and playhead.
-const HEAT: [(u8, u8, u8); 6] = [
+/// Heat: black, blue, purple, red, orange, yellow, white. Always getting
+/// brighter, so that louder never looks quieter.
+const HEAT: [(u8, u8, u8); 7] = [
     (0, 0, 0),
-    (12, 16, 80),
-    (16, 60, 170),
-    (10, 145, 210),
-    (110, 220, 225),
+    (20, 10, 95),
+    (110, 20, 140),
+    (210, 40, 60),
+    (250, 130, 20),
+    (252, 220, 70),
     (255, 255, 255),
 ];
-const HEAT_256: [u8; 14] = [16, 17, 18, 19, 25, 26, 32, 38, 44, 80, 116, 152, 195, 231];
+const HEAT_256: [u8; 15] = [
+    16, 17, 18, 54, 90, 126, 161, 196, 202, 208, 214, 220, 227, 230, 231,
+];
 
 /// Colour for a level between 0 and 1.
 fn heat(t: f32, full_color: bool) -> Color {
@@ -705,7 +708,11 @@ fn spectrogram(
         let dot = app.dot_of(frame);
         if (0..app.dots() as i64).contains(&dot) {
             for &(_, y) in rows {
-                buf[(view.x + (dot / 2) as u16, y)].set_char('│').set_fg(c);
+                // On black, as the palette contains the colours of these lines.
+                buf[(view.x + (dot / 2) as u16, y)]
+                    .set_char('│')
+                    .set_fg(c)
+                    .set_bg(Color::Indexed(16));
             }
         }
     }
