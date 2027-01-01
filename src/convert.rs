@@ -4,10 +4,13 @@ use crate::wav::{Wav, WavError};
 use std::{
     ffi::OsString,
     fs::{self, File},
-    io::{IsTerminal, Write},
+    io::IsTerminal,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering::*},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::*},
+        mpsc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -36,24 +39,109 @@ const TOOLS: [&str; 5] = ["ffmpeg", "mpv", "mplayer", "vlc", "sox"];
 /// one may hang on files it cannot read.
 const STALL: Duration = Duration::from_secs(10);
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// Files converted at the same time. Converters mostly use one core each.
+const MAX_PARALLEL: usize = 8;
+
+/// Tells all conversions to stop: after Ctrl-C, or when one has failed.
+static ABORT: AtomicBool = AtomicBool::new(false);
+const ABORTED: &str = "interrupted";
 
 extern "C" fn on_sigint(_: libc::c_int) {
-    INTERRUPTED.store(true, Relaxed);
+    ABORT.store(true, Relaxed);
+}
+
+pub type Opened = (Wav, Option<Origin>);
+
+/// Open all files, converting several at a time. The result is in the same
+/// order; if any fails, the others are stopped and the messages returned.
+pub fn open_all(paths: &[PathBuf]) -> Result<Vec<Opened>, Vec<String>> {
+    // A handler (rather than the default action) so the temporary directories
+    // are removed when the user gives up with Ctrl-C.
+    let old = unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let next = AtomicUsize::new(0);
+    // What to show for each file while it is being converted.
+    let progress: Vec<Mutex<String>> = paths.iter().map(|_| Mutex::default()).collect();
+    let mut opened: Vec<Option<Opened>> = paths.iter().map(|_| None).collect();
+    let mut errors = Vec::new();
+
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..paths.len().min(cores).min(MAX_PARALLEL) {
+            let (tx, next, progress) = (tx.clone(), &next, &progress);
+            scope.spawn(move || loop {
+                let i = next.fetch_add(1, Relaxed);
+                if i >= paths.len() || ABORT.load(Relaxed) {
+                    return;
+                }
+                let result = open(&paths[i], &progress[i]);
+                progress[i].lock().unwrap().clear();
+                let _ = tx.send((i, result));
+            });
+        }
+        drop(tx);
+        let mut shown = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok((i, Ok(o))) => opened[i] = Some(o),
+                Ok((i, Err(e))) => {
+                    ABORT.store(true, Relaxed);
+                    errors.push((i, e));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => shown |= show(&progress),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        if shown {
+            eprint!("\r\x1b[K");
+        }
+    });
+    unsafe { libc::signal(libc::SIGINT, old) };
+
+    // Only the actual failures are of interest, not what they stopped.
+    errors.retain(|(_, e)| e != ABORTED);
+    errors.sort();
+    if !errors.is_empty() {
+        let text = |(i, e): &(usize, String)| format!("{}: {e}", paths[*i].display());
+        return Err(errors.iter().map(text).collect());
+    }
+    let opened: Option<Vec<_>> = opened.into_iter().collect();
+    opened.ok_or_else(|| vec![ABORTED.to_string()])
+}
+
+/// One line for everything that is going on, cut to the width of the terminal.
+fn show(progress: &[Mutex<String>]) -> bool {
+    let current: Vec<String> = progress
+        .iter()
+        .map(|p| p.lock().unwrap().clone())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if current.is_empty() || !std::io::stderr().is_terminal() {
+        return false;
+    }
+    let width = ratatui::crossterm::terminal::size().map_or(80, |s| s.0 as usize);
+    let line = format!("converting {}", current.join(", "));
+    let line: String = line.chars().take(width.saturating_sub(1)).collect();
+    eprint!("\r\x1b[K{line}");
+    true
 }
 
 /// Open a WAV directly, or convert whatever it is first.
-pub fn open(path: &Path) -> Result<(Wav, Option<Origin>), String> {
+fn open(path: &Path, progress: &Mutex<String>) -> Result<Opened, String> {
     match Wav::open(path) {
+        Ok(w) if w.frames == 0 => Err("contains no audio".into()),
         Ok(w) => Ok((w, None)),
         Err(WavError::Io(e)) => Err(e.to_string()),
-        Err(WavError::Unsupported(why)) => convert(path)
+        Err(WavError::Unsupported(why)) => convert(path, progress)
             .map(|(w, o)| (w, Some(o)))
-            .map_err(|e| format!("{why}, and cannot convert it: {e}")),
+            .map_err(|e| match e.as_str() {
+                ABORTED => e,
+                _ => format!("{why}, and cannot convert it: {e}"),
+            }),
     }
 }
 
-fn convert(path: &Path) -> Result<(Wav, Origin), String> {
+fn convert(path: &Path, progress: &Mutex<String>) -> Result<(Wav, Origin), String> {
     // Absolute, so that no file name can be mistaken for an option.
     let input = fs::canonicalize(path).map_err(|e| e.to_string())?;
     let only = std::env::var("YALP_CONVERTER").ok();
@@ -66,32 +154,23 @@ fn convert(path: &Path) -> Result<(Wav, Origin), String> {
     }
 
     let probe = ffprobe(&input);
+    if ABORT.load(Relaxed) {
+        return Err(ABORTED.into());
+    }
     // Other tools know no more formats, but may take a text file for a playlist
     // and open what it mentions. Still do as told if one was asked for.
     if only.is_none() && probe.as_ref().is_some_and(|p| p.codec.is_none()) {
         return Err("there is no audio in it".into());
     }
 
-    // A handler (rather than the default action) so the temporary directory
-    // is removed when the user gives up with Ctrl-C.
-    let old = unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
-    let result = convert_with(&input, &tools, probe);
-    unsafe { libc::signal(libc::SIGINT, old) };
-    result
-}
-
-fn convert_with(
-    input: &Path,
-    tools: &[&'static str],
-    probe: Option<Probe>,
-) -> Result<(Wav, Origin), String> {
+    let input = input.as_path();
     let mut probe = probe.unwrap_or_default();
     let mut errors = Vec::new();
-    for &tool in tools {
+    for tool in tools {
         let dir = temp_dir().map_err(|e| format!("no temporary directory: {e}"))?;
-        let result = run(tool, input, dir.path(), &mut probe);
-        if INTERRUPTED.load(Relaxed) {
-            return Err("interrupted".into());
+        let result = run(tool, input, dir.path(), &mut probe, progress);
+        if ABORT.load(Relaxed) {
+            return Err(ABORTED.into());
         }
         // The file is unlinked when `dir` goes away at the end of this scope.
         // The mapping keeps its contents alive exactly as long as we need them.
@@ -200,7 +279,13 @@ fn args(tool: &str, input: &Path, pcm: &str) -> Vec<OsString> {
     v
 }
 
-fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Result<(), String> {
+fn run(
+    tool: &'static str,
+    input: &Path,
+    dir: &Path,
+    probe: &mut Probe,
+    progress: &Mutex<String>,
+) -> Result<(), String> {
     // Output goes to files: nobody has to drain pipes while we wait.
     let (out, err) = (dir.join("stdout"), dir.join("stderr"));
     let create = |p: &PathBuf| File::create(p).map_err(|e| e.to_string());
@@ -213,7 +298,6 @@ fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Resul
         .spawn()
         .map_err(|e| e.to_string())?;
 
-    let tty = std::io::stderr().is_terminal();
     let name = input
         .file_name()
         .unwrap_or_default()
@@ -227,7 +311,7 @@ fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Resul
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
         }
-        if INTERRUPTED.load(Relaxed) {
+        if ABORT.load(Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
             break Default::default();
@@ -240,29 +324,20 @@ fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Resul
             } else if last_progress.elapsed() > STALL {
                 let _ = child.kill();
                 let _ = child.wait();
-                if tty {
-                    eprint!("\r\x1b[K");
-                }
                 return Err("got stuck".into());
             }
-        }
-        if tty && polls % 20 == 10 {
             let size = written as f64;
-            let progress = match expected {
+            let amount = match expected {
                 Some(e) if e > 0.0 && tool == "ffmpeg" => {
                     format!("{:.0}%", (size / e * 100.0).min(99.0))
                 }
                 _ => format!("{:.0} MB", size / 1e6),
             };
-            eprint!("\r\x1b[Kconverting {name} with {tool}: {progress}");
-            let _ = std::io::stderr().flush();
+            *progress.lock().unwrap() = format!("{name} with {tool}: {amount}");
         }
         polls += 1;
         std::thread::sleep(Duration::from_millis(5));
     };
-    if tty && polls > 10 {
-        eprint!("\r\x1b[K");
-    }
 
     if tool == "mplayer" {
         identify(&fs::read_to_string(&out).unwrap_or_default(), probe);
@@ -406,6 +481,31 @@ mod tests {
              [FORMAT]\nnb_streams=1\nbit_rate=900000\n",
         );
         assert_eq!((p.pcm, p.bitrate), (Some("pcm_s24le"), Some(900000)));
+    }
+
+    #[test]
+    fn opens_in_order_and_names_what_failed() {
+        use crate::wav::tests::wav_bytes;
+        let dir = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = (0..30)
+            .map(|i| dir.path().join(format!("{i}.wav")))
+            .collect();
+        for (i, p) in paths.iter().enumerate() {
+            fs::write(p, wav_bytes(1, 16, 1, 8000, &vec![0; 2 * (i + 1)])).unwrap();
+        }
+        let frames: Vec<u64> = open_all(&paths)
+            .unwrap()
+            .iter()
+            .map(|o| o.0.frames)
+            .collect();
+        assert_eq!(frames, (1..=30).collect::<Vec<_>>());
+        fs::remove_file(&paths[7]).unwrap();
+        let errors = open_all(&paths).err().unwrap();
+        assert!(
+            errors.len() == 1 && errors[0].contains("7.wav: No such file"),
+            "{errors:?}"
+        );
+        ABORT.store(false, Relaxed);
     }
 
     #[test]

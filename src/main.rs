@@ -91,29 +91,27 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let mut tracks = Vec::new();
-    for path in files {
-        match convert::open(&path) {
-            Ok((wav, _)) if wav.frames == 0 => {
-                eprintln!("yalp: {}: contains no audio", path.display());
-                return ExitCode::FAILURE;
-            }
-            Ok((wav, origin)) => tracks.push(Track {
-                name: path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-                peaks: Peaks::new(&wav),
-                wav,
-                origin,
-            }),
-            Err(e) => {
-                eprintln!("yalp: {}: {e}", path.display());
-                return ExitCode::FAILURE;
-            }
+    let opened = match convert::open_all(&files) {
+        Ok(o) => o,
+        Err(errors) => {
+            errors.iter().for_each(|e| eprintln!("yalp: {e}"));
+            return ExitCode::FAILURE;
         }
-    }
+    };
+    let tracks: Vec<Track> = files
+        .iter()
+        .zip(opened)
+        .map(|(path, (wav, origin))| Track {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            peaks: Peaks::new(&wav),
+            wav,
+            origin,
+        })
+        .collect();
     if !io::stdout().is_terminal() {
         eprintln!("yalp: needs a terminal");
         return ExitCode::FAILURE;
