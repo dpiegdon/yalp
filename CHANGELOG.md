@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2027-01-01
 
 ### Added
 - Double click plays from there
