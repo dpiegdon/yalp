@@ -200,7 +200,7 @@ fn mute_solo_and_heights_by_mouse() {
     let (x, y) = find(&r, Hit::Mute(0));
     r.click(x, y);
     assert!(!r.app.audible(0) && !r.app.audible(1));
-    r.keys("M");
+    r.keys("u");
     assert!(r.app.audible(0) && r.app.audible(1));
     let (h, h1) = (r.app.lanes[0].height, r.app.lanes[1].height);
     let (_, y) = find(&r, Hit::Edge(0));
@@ -435,6 +435,20 @@ fn spectrogram_shows_tones_where_they_belong() {
         r.keys(k);
         wait(&mut r);
     }
+}
+
+#[test]
+fn mute_whole_file() {
+    let t = |n| track(n, 2, 8000, &[0; 4000]);
+    let mut r = Rig::new(vec![t("a"), t("b")], 80, 40);
+    let muted = |r: &Rig| r.app.lanes.iter().map(|l| l.mute).collect::<Vec<_>>();
+    // One channel muted already: still mutes the whole file, and only that.
+    r.keys("jjmM");
+    assert_eq!(muted(&r), [false, false, true, true]);
+    r.keys("jM");
+    assert_eq!(muted(&r), [false; 4]);
+    r.keys("Mu");
+    assert_eq!(muted(&r), [false; 4]);
 }
 
 /// Every mouse-reachable action has to be reachable from the keyboard too.

@@ -55,6 +55,8 @@ pub enum Action {
     Focus(i32),
     Mute,
     Solo,
+    /// Mute all channels of the focused file, or unmute if all are muted.
+    MuteFile,
     ClearMuteSolo,
     Height(i32),
     HeightAll(i32),
@@ -94,7 +96,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("", ""),
     ("j k  ↓ ↑", "focus channel"),
     ("m s", "mute / solo channel"),
-    ("M", "clear all mutes and solos"),
+    ("M", "mute all channels of the file"),
+    ("u", "clear all mutes and solos"),
     ("[ ]  { }", "channel height: this / all"),
     ("=", "automatic channel heights"),
     ("", ""),
@@ -170,7 +173,8 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('k') | KeyCode::Up => Focus(-1),
         KeyCode::Char('m') => Mute,
         KeyCode::Char('s') => Solo,
-        KeyCode::Char('M') => ClearMuteSolo,
+        KeyCode::Char('M') => MuteFile,
+        KeyCode::Char('u') => ClearMuteSolo,
         KeyCode::Char('[') => Height(-1),
         KeyCode::Char(']') => Height(1),
         KeyCode::Char('{') => HeightAll(-1),
@@ -845,6 +849,13 @@ impl App {
             }
             Action::Mute => self.toggle_mute(self.focus),
             Action::Solo => self.toggle_solo(self.focus),
+            Action::MuteFile => {
+                let track = self.lanes[self.focus].track;
+                let mut file: Vec<_> = self.lanes.iter_mut().filter(|l| l.track == track).collect();
+                let mute = !file.iter().all(|l| l.mute);
+                file.iter_mut().for_each(|l| l.mute = mute);
+                self.update_audible();
+            }
             Action::ClearMuteSolo => {
                 for l in &mut self.lanes {
                     (l.mute, l.solo) = (false, false);
