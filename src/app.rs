@@ -75,7 +75,7 @@ pub enum Action {
     View,
     ViewFile,
     Axis,
-    /// Show less or more time in x/y plots.
+    /// Show less or more time in x/y plots, or with 0 as much as at first.
     XyTime(i32),
     /// Brightness of spectrograms, in dB.
     Bright(f32),
@@ -123,7 +123,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("t T", "wave / spectrogram / both / x/y: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
     ("", "x/y: turn by 45°, mono is upright"),
-    ("Alt+, .", "x/y: show less / more time"),
+    ("Alt+, . /", "x/y: show less / more / default time"),
     ("< >", "spectrogram darker / brighter, x/y smaller / larger"),
     ("C", "24-bit colours: unless rolling / always / never"),
     ("", ""),
@@ -170,6 +170,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('=') if alt => HeightActive,
         KeyCode::Char(',') if alt => XyTime(-1),
         KeyCode::Char('.') if alt => XyTime(1),
+        KeyCode::Char('/') if alt => XyTime(0),
         KeyCode::Char('h') if alt => Samplewise(-1, false),
         KeyCode::Char('l') if alt => Samplewise(1, false),
         KeyCode::Char('H') if alt => Samplewise(-1, true),
@@ -1034,8 +1035,11 @@ impl App {
                 self.say(&format!("x/y enlarged by {:.0} dB", self.xy_gain));
             }
             Action::XyTime(d) => {
-                let to = self.xy_time.saturating_add_signed(d as isize);
-                self.xy_time = to.min(XY_MS.len() - 1);
+                self.xy_time = match d {
+                    0 => XY_START,
+                    _ => self.xy_time.saturating_add_signed(d as isize),
+                }
+                .min(XY_MS.len() - 1);
                 self.say(&format!("x/y shows {} ms", XY_MS[self.xy_time]));
             }
             Action::Axis => {

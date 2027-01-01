@@ -636,6 +636,7 @@ fn xy_plot() {
     assert_eq!(length('.', 1), 100.0);
     assert_eq!(length(',', 2), 20.0);
     assert_eq!(length(',', 20), 1.0);
+    assert_eq!(length('/', 1), 50.0);
     assert_eq!(length('.', 20), 2000.0);
     for (w, h) in [(110, 40), (60, 60)] {
         r.term.backend_mut().resize(w, h);
