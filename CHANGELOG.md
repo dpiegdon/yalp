@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 - 2027-01-01
 
 ### Added
 - `t` has a fourth view for stereo files: an x/y plot of left against right.
