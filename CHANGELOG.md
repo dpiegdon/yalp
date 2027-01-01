@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 - 2027-01-01
 
 ### Added
 - On a slow terminal, spectrograms use 256 colours while moving, and 24-bit
