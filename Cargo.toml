@@ -1,10 +1,11 @@
 [package]
 name = "yalp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
 resolver = "3"
 description = "Fast, read-only multitrack audio player for the terminal"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 cpal = "0.16"

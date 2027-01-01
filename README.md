@@ -22,3 +22,7 @@ A fast, read-only multitrack audio player for the terminal.
 
 If spectrograms look coarse, try `YALP_COLORS=24bit`. If your terminal keeps
 Shift+wheel for itself, Alt+wheel scrolls through time as well.
+
+## License
+
+[GPL-3.0-or-later](LICENSE)
