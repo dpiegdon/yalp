@@ -20,8 +20,13 @@ A fast, read-only multitrack audio player for the terminal.
 
 `Space` plays, `q` quits, `?` shows all keys.
 
-If spectrograms look coarse, try `YALP_COLORS=24bit`. If your terminal keeps
-Shift+wheel for itself, Alt+wheel scrolls through time as well.
+If your terminal keeps Shift+wheel for itself, Alt+wheel scrolls through time
+as well.
+
+## Colors
+
+Spectrograms use 24-bit color if `COLORTERM` announces it, and 256 colors while moving if the terminal is slow.
+`C` switches by hand; `YALP_COLORS=24bit` or `YALP_COLORS=256` sets what to start with.
 
 ## License
 

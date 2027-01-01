@@ -24,9 +24,11 @@ use ratatui::{
     Terminal,
 };
 use std::{
+    cell::Cell,
     io::{self, BufWriter, IsTerminal, Write},
     path::PathBuf,
     process::ExitCode,
+    rc::Rc,
     sync::{
         atomic::{AtomicI32, Ordering::*},
         Arc,
@@ -48,7 +50,8 @@ that works. Press ? inside for the keys.
   -V, --version   show the version
 
 environment:
-  YALP_COLORS     24bit or 256, for spectrograms (default: as COLORTERM says)
+  YALP_COLORS     24bit or 256, for spectrograms (default: as COLORTERM says,
+                  but 256 while moving if the terminal is slow)
   YALP_CONVERTER  use only this converter
   TMPDIR          where converted audio goes (default /var/tmp)
 ";
@@ -196,8 +199,37 @@ fn leave() {
     }
 }
 
+/// Adds up the time that writing takes, which is long if the terminal is slow.
+struct Timed<W> {
+    to: W,
+    spent: Rc<Cell<Duration>>,
+}
+
+impl<W: Write> Timed<W> {
+    fn time<T>(&mut self, f: impl FnOnce(&mut W) -> T) -> T {
+        let start = Instant::now();
+        let result = f(&mut self.to);
+        self.spent.set(self.spent.get() + start.elapsed());
+        result
+    }
+}
+
+impl<W: Write> Write for Timed<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.time(|w| w.write(data))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.time(|w| w.flush())
+    }
+}
+
 fn run(mut app: App) -> io::Result<()> {
-    let out = BufWriter::with_capacity(1 << 16, io::stdout());
+    let writing = Rc::new(Cell::new(Duration::ZERO));
+    let out = Timed {
+        to: io::stdout(),
+        spent: writing.clone(),
+    };
+    let out = BufWriter::with_capacity(1 << 16, out);
     let mut term = Terminal::new(CrosstermBackend::new(out))?;
     let mut reading = true;
     let mut next_frame = Instant::now();
@@ -225,6 +257,7 @@ fn run(mut app: App) -> io::Result<()> {
         let now = Instant::now();
         if app.dirty && now >= next_frame {
             app.dirty = false;
+            writing.set(Duration::ZERO);
             queue!(term.backend_mut(), BeginSynchronizedUpdate)?;
             term.draw(|f| ui::draw(f, &mut app))?;
             queue!(term.backend_mut(), EndSynchronizedUpdate)?;
@@ -233,6 +266,7 @@ fn run(mut app: App) -> io::Result<()> {
             // letting input wait behind a backlog of output.
             let took = now.elapsed();
             next_frame = now + took + took.min(Duration::from_millis(200));
+            app.frame_sent(writing.get());
         }
         let mut wait = app.patience();
         if reading {

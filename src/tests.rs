@@ -1,8 +1,8 @@
 //! Drives the whole application, minus terminal and sound device.
 
 use crate::{app::*, peaks::Peaks, ui, wav::tests::wav_i16, Track};
-use ratatui::{backend::TestBackend, crossterm::event::*, Terminal};
-use std::sync::Arc;
+use ratatui::{backend::TestBackend, crossterm::event::*, style::Color, Terminal};
+use std::{sync::Arc, time::Duration};
 
 struct Rig {
     app: App,
@@ -569,6 +569,45 @@ fn switch_colors() {
     (r.app.full_color_supported, r.app.full_color) = (false, false);
     r.keys("C");
     assert!(!r.app.full_color && r.draw().contains("YALP_COLORS=24bit"));
+}
+
+#[test]
+fn slow_terminal_gets_256_colors_while_moving() {
+    // Returns whether frames are still 24-bit after some that take so long.
+    let run = |r: &mut Rig, took: &[u64]| {
+        for ms in took.iter().cycle().take(60) {
+            r.app.frame_sent(Duration::from_millis(*ms));
+        }
+        r.app.draw_full_color()
+    };
+    let rig = |keys| {
+        let mut r = Rig::ramp();
+        r.app.full_color_supported = true;
+        (r.app.full_color, r.app.auto_color) = (true, true);
+        r.keys(keys);
+        r
+    };
+    assert!(run(&mut rig("t "), &[5]));
+    assert!(run(&mut rig("t "), &[60, 5, 5]), "hiccups");
+    assert!(run(&mut rig("t"), &[60]), "not moving");
+    assert!(run(&mut rig(" "), &[60]), "only waves");
+    let mut r = rig("t ");
+    assert!(!run(&mut r, &[60, 60, 5]));
+    assert!(r.draw().contains("slow terminal"));
+    let rgb = |r: &Rig| {
+        let cells = &r.term.backend().buffer().content;
+        cells
+            .iter()
+            .any(|c| matches!(c.bg, Color::Rgb(..)) && c.symbol() == "▀")
+    };
+    // Paused: 24-bit again. Playing on: 256 at once.
+    r.keys(" ");
+    assert!(r.app.draw_full_color());
+    r.keys(" ");
+    assert!(!r.app.draw_full_color() && !rgb(&r));
+    // C while moving: 24-bit, and the user's choice stays.
+    r.keys("C");
+    assert!(run(&mut r, &[60]));
 }
 
 #[test]

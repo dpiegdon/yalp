@@ -684,7 +684,7 @@ fn spectrogram(
         .spectrum
         .columns(lane.track, lane.ch, first..first + view.width as i64);
     let end = wav.frames as f64 * app.rate / wav.rate as f64 / (app.spp * 2.0);
-    let full = app.full_color;
+    let full = app.draw_full_color();
     let quiet = !app.audible(i);
     let mut bands = Vec::new();
     let mut bins = 0;

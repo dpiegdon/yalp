@@ -19,6 +19,10 @@ pub const MAX_DOTS_PER_SAMPLE: f64 = 32.0;
 const CENTER_SECS: f64 = 10.0;
 pub const MIN_LANE: u16 = 2;
 const MESSAGE: Duration = Duration::from_secs(4);
+/// A terminal that takes longer than this to accept a frame scrolls roughly.
+const SLOW_FRAME: Duration = Duration::from_millis(25);
+/// So much waiting for slow frames, with few fast ones between, is a lag.
+const LAG: Duration = Duration::from_millis(500);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -323,6 +327,11 @@ pub struct App {
     /// Level in dB that is drawn in the brightest colour.
     pub brightest: f32,
     pub full_color: bool,
+    /// Look out for a slow terminal. Off once the user chose.
+    pub auto_color: bool,
+    /// The terminal is too slow for moving pictures in 24-bit.
+    lagging: bool,
+    lag: Duration,
     pub full_color_supported: bool,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
@@ -371,8 +380,8 @@ impl App {
             })
             .collect();
         let var = |n| std::env::var(n).unwrap_or_default();
-        let (full_color_supported, full_color) =
-            crate::ui::color_support(&var("YALP_COLORS"), &var("COLORTERM"));
+        let wish = var("YALP_COLORS");
+        let (full_color_supported, full_color) = crate::ui::color_support(&wish, &var("COLORTERM"));
         App {
             engine: Engine::new(tracks.clone(), rate),
             rate: rate as f64,
@@ -403,6 +412,9 @@ impl App {
             log_axis: true,
             brightest: -10.0,
             full_color,
+            auto_color: wish != "24bit",
+            lagging: false,
+            lag: Duration::ZERO,
             full_color_supported,
             reading: None,
             clipped: 0,
@@ -722,7 +734,7 @@ impl App {
 
     /// How long the main loop may sleep when nothing is typed.
     pub fn patience(&self) -> Duration {
-        let busy = self.play == Play::Playing || self.drag == Some(Drag::Select);
+        let busy = self.busy();
         let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
         if busy && spectrum {
             // Scrolling this is a lot of output. Input is still served at once.
@@ -737,6 +749,36 @@ impl App {
             Duration::from_millis(250)
         } else {
             Duration::from_secs(3600)
+        }
+    }
+
+    /// Whether the picture is moving by itself.
+    fn busy(&self) -> bool {
+        self.play == Play::Playing || self.drag == Some(Drag::Select)
+    }
+
+    /// Whether to draw in 24-bit now. A slow terminal gets it for still
+    /// pictures only.
+    pub fn draw_full_color(&self) -> bool {
+        self.full_color && !(self.lagging && self.busy())
+    }
+
+    /// Told after each frame how long the terminal took to accept it.
+    pub fn frame_sent(&mut self, took: Duration) {
+        let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
+        if !(self.auto_color && self.draw_full_color() && self.busy() && spectrum) {
+            self.lag = Duration::ZERO;
+            return;
+        }
+        if took > SLOW_FRAME {
+            // One long hiccup is not enough.
+            self.lag += took.min(LAG / 5);
+        } else {
+            self.lag = self.lag.saturating_sub(SLOW_FRAME * 2);
+        }
+        if self.lag >= LAG {
+            self.lagging = true;
+            self.say("slow terminal: 256 colours while moving (C: always 24-bit)");
         }
     }
 
@@ -995,7 +1037,10 @@ impl App {
                 self.say("no 24-bit colour detected; if there is, set YALP_COLORS=24bit")
             }
             Action::Colors => {
-                self.full_color = !self.full_color;
+                // From what is on the screen now.
+                self.full_color = !self.draw_full_color();
+                self.auto_color = false;
+                self.lagging = false;
                 self.say(if self.full_color {
                     "24-bit colours"
                 } else {
