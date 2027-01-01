@@ -63,7 +63,7 @@ struct Shared {
 
 pub struct Engine {
     shared: Arc<Shared>,
-    wake: Sender<()>,
+    wake: Sender<Option<Sender<()>>>,
     rate: f64,
     gen: u64,
     from: f64,
@@ -73,14 +73,18 @@ impl Engine {
     pub fn new(tracks: Arc<Vec<Track>>, rate: u32) -> Engine {
         let lanes = tracks.iter().map(|t| t.wav.channels).sum();
         let shared = Arc::new(Shared::new(lanes));
-        let (wake, rx) = mpsc::channel();
+        let (wake, rx) = mpsc::channel::<Option<Sender<()>>>();
         let s = shared.clone();
         std::thread::spawn(move || {
             let mut stream: Option<cpal::Stream> = None;
             let mut idle_since = Instant::now();
             loop {
                 match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                    Ok(Some(released)) => {
+                        stream = None;
+                        let _ = released.send(());
+                    }
+                    Ok(None) | Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
                 if s.failed.swap(false, AcqRel) {
@@ -117,12 +121,23 @@ impl Engine {
             gen: self.gen,
         });
         self.shared.playing.store(true, Release);
-        let _ = self.wake.send(());
+        let _ = self.wake.send(None);
     }
 
     pub fn stop(&mut self) {
         self.shared.playing.store(false, Release);
         *self.shared.cmd.lock().unwrap() = Some(Cmd::Stop);
+    }
+
+    /// Close the device now, after letting it play what it already has.
+    pub fn release(&self) {
+        let latency = self.shared.clock.lock().unwrap().map(|c| c.at);
+        if let Some(rest) = latency.and_then(|at| at.checked_duration_since(Instant::now())) {
+            std::thread::sleep(rest.min(Duration::from_millis(200)));
+        }
+        let (tx, rx) = mpsc::channel();
+        let _ = self.wake.send(Some(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(1));
     }
 
     /// Change what is being played without interrupting it.

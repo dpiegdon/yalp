@@ -571,6 +571,19 @@ fn switch_colors() {
     assert!(!r.app.full_color && r.draw().contains("YALP_COLORS=24bit"));
 }
 
+#[test]
+fn signals_from_anywhere() {
+    for before in ["", "g12", "?", "?/x"] {
+        let mut r = Rig::ramp();
+        r.keys(before);
+        r.key(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(r.app.signal.take(), Some(libc::SIGTSTP), "{before}");
+        r.key(KeyCode::Char('4'), KeyModifiers::CONTROL);
+        assert_eq!(r.app.signal, Some(libc::SIGQUIT), "{before}");
+        assert!(!r.app.quit);
+    }
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {

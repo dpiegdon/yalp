@@ -142,8 +142,11 @@ fn main() -> ExitCode {
 /// The real stderr while the screen is ours, or -1.
 static STDERR: AtomicI32 = AtomicI32::new(-1);
 
-fn enter() -> io::Result<()> {
-    // ALSA likes to print to stderr, which would end up across the screen.
+/// ALSA likes to print to stderr, which would end up across the screen.
+fn mute_stderr() {
+    if STDERR.load(SeqCst) >= 0 {
+        return;
+    }
     unsafe {
         let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
         if null >= 0 {
@@ -152,7 +155,22 @@ fn enter() -> io::Result<()> {
             libc::close(null);
         }
     }
-    enable_raw_mode()?;
+}
+
+/// Whether the terminal is ours, and not the shell's after `bg`.
+fn in_foreground() -> bool {
+    let owner = unsafe { libc::tcgetpgrp(1) };
+    owner < 0 || owner == unsafe { libc::getpgrp() }
+}
+
+fn enter() -> io::Result<()> {
+    mute_stderr();
+    // From the background this stops us until we are in the foreground.
+    while let Err(e) = enable_raw_mode() {
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
     execute!(
         io::stdout(),
         EnterAlternateScreen,
@@ -184,6 +202,25 @@ fn run(mut app: App) -> io::Result<()> {
     let mut reading = true;
     let mut next_frame = Instant::now();
     while !app.quit {
+        if let Some(signal) = app.signal.take() {
+            let playing = app.release_audio();
+            leave();
+            // To the whole process group, as the terminal would do it. This
+            // returns when we are continued, or not at all.
+            unsafe { libc::kill(0, signal) };
+            mute_stderr();
+            if playing {
+                app.act(app::Action::PlayPause);
+            }
+            // After `bg`, play on without a screen until `fg`.
+            while !in_foreground() {
+                app.tick();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            enter()?;
+            term.clear()?;
+            app.dirty = true;
+        }
         app.tick();
         let now = Instant::now();
         if app.dirty && now >= next_frame {
@@ -214,7 +251,7 @@ fn run(mut app: App) -> io::Result<()> {
                     Event::Resize(..) => app.dirty = true,
                     _ => {}
                 }
-                if app.quit || !event::poll(Duration::ZERO)? {
+                if app.quit || app.signal.is_some() || !event::poll(Duration::ZERO)? {
                     break;
                 }
             }

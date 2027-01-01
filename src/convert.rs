@@ -8,10 +8,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::*},
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::*},
         mpsc, Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// What the original file was, before conversion.
@@ -38,15 +38,18 @@ const TOOLS: [&str; 5] = ["ffmpeg", "mpv", "mplayer", "vlc", "sox"];
 /// A converter that has written nothing for this long is not going to. vlc for
 /// one may hang on files it cannot read.
 const STALL: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(5);
 
 /// Files converted at the same time. Converters mostly use one core each.
 const MAX_PARALLEL: usize = 8;
 
 /// Tells all conversions to stop: after Ctrl-C, or when one has failed.
 static ABORT: AtomicBool = AtomicBool::new(false);
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
 const ABORTED: &str = "interrupted";
 
-extern "C" fn on_sigint(_: libc::c_int) {
+extern "C" fn on_signal(signal: libc::c_int) {
+    SIGNAL.store(signal, Relaxed);
     ABORT.store(true, Relaxed);
 }
 
@@ -56,8 +59,9 @@ pub type Opened = (Wav, Option<Origin>);
 /// order; if any fails, the others are stopped and the messages returned.
 pub fn open_all(paths: &[PathBuf]) -> Result<Vec<Opened>, Vec<String>> {
     // A handler (rather than the default action) so the temporary directories
-    // are removed when the user gives up with Ctrl-C.
-    let old = unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
+    // are removed when the user gives up with Ctrl-C or Ctrl-\.
+    let handler = on_signal as *const () as libc::sighandler_t;
+    let old = [libc::SIGINT, libc::SIGQUIT].map(|s| (s, unsafe { libc::signal(s, handler) }));
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
     let next = AtomicUsize::new(0);
     // What to show for each file while it is being converted.
@@ -96,7 +100,12 @@ pub fn open_all(paths: &[PathBuf]) -> Result<Vec<Opened>, Vec<String>> {
             eprint!("\r\x1b[K");
         }
     });
-    unsafe { libc::signal(libc::SIGINT, old) };
+    for (signal, old) in old {
+        unsafe { libc::signal(signal, old) };
+    }
+    if SIGNAL.load(Relaxed) == libc::SIGQUIT {
+        unsafe { libc::raise(libc::SIGQUIT) };
+    }
 
     // Only the actual failures are of interest, not what they stopped.
     errors.retain(|(_, e)| e != ABORTED);
@@ -306,7 +315,7 @@ fn run(
     let expected = probe.duration.zip(probe.bytes_per_sec).map(|(d, b)| d * b);
     let mut polls = 0u32;
     let mut written = 0;
-    let mut last_progress = Instant::now();
+    let mut idle = Duration::ZERO;
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
@@ -320,8 +329,8 @@ fn run(
             let size = fs::metadata(dir.join("out.wav")).map_or(0, |m| m.len());
             if size != written {
                 written = size;
-                last_progress = Instant::now();
-            } else if last_progress.elapsed() > STALL {
+                idle = Duration::ZERO;
+            } else if idle > STALL {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("got stuck".into());
@@ -336,7 +345,9 @@ fn run(
             *progress.lock().unwrap() = format!("{name} with {tool}: {amount}");
         }
         polls += 1;
-        std::thread::sleep(Duration::from_millis(5));
+        // Not by the clock, which goes on while we are suspended with Ctrl-Z.
+        idle += POLL;
+        std::thread::sleep(POLL);
     };
 
     if tool == "mplayer" {

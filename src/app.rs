@@ -78,6 +78,9 @@ pub enum Action {
     Colors,
     Help,
     Quit,
+    /// What Ctrl+Z and Ctrl+\ do in a terminal that is not in raw mode.
+    Suspend,
+    Abort,
 }
 
 pub const HELP: &[(&str, &str)] = &[
@@ -123,6 +126,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("PgUp PgDn", "scroll time (fine: Ctrl+← →)"),
     ("Ctrl+y Ctrl+e", "scroll channels"),
     ("q", "quit"),
+    (
+        "Ctrl+z Ctrl+\\",
+        "suspend (bg plays on, fg returns) / abort",
+    ),
     ("", ""),
     ("Mouse", "wheel: channels   Shift/Alt+wheel: time"),
     ("", "Ctrl+wheel: zoom   drag: select"),
@@ -138,6 +145,9 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
     let shift = k.modifiers.contains(KeyModifiers::SHIFT);
     Some(match k.code {
         KeyCode::Char('c' | 'q') if ctrl => Quit,
+        KeyCode::Char('z') if ctrl => Suspend,
+        // Terminals send the same code for Ctrl+\ and Ctrl+4.
+        KeyCode::Char('\\' | '4') if ctrl => Abort,
         KeyCode::Char('e') if ctrl => ScrollLanes(1),
         KeyCode::Char('y') if ctrl => ScrollLanes(-1),
         KeyCode::Char(_) if ctrl => return None,
@@ -335,6 +345,8 @@ pub struct App {
     message: Option<(String, Instant)>,
     pub dirty: bool,
     pub quit: bool,
+    /// To be raised by the main loop, once the terminal is restored.
+    pub signal: Option<i32>,
 }
 
 impl App {
@@ -407,6 +419,7 @@ impl App {
             message: None,
             dirty: true,
             quit: false,
+            signal: None,
             tracks,
         }
     }
@@ -615,6 +628,16 @@ impl App {
         self.playhead = None;
     }
 
+    /// Pause and let go of the sound device. Returns whether it was playing.
+    pub fn release_audio(&mut self) -> bool {
+        let playing = self.play == Play::Playing;
+        if playing {
+            self.act(Action::PlayPause);
+        }
+        self.engine.release();
+        playing
+    }
+
     /// Have the next seconds in memory before the audio callback needs them.
     fn prefetch(&self, from: f64) {
         for t in self.tracks.iter() {
@@ -734,8 +757,10 @@ impl App {
         }
         self.dirty = true;
         let action = key_action(&k);
-        if action == Some(Action::Quit) && k.modifiers.contains(KeyModifiers::CONTROL) {
-            self.quit = true;
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if let (true, Some(a @ (Action::Quit | Action::Suspend | Action::Abort))) = (ctrl, action) {
+            // These work whatever else is going on.
+            self.act(a);
         } else if self.help {
             self.help_key(k.code);
         } else if let Some(mut text) = self.prompt.take() {
@@ -979,6 +1004,8 @@ impl App {
             }
             Action::Help => self.help = true,
             Action::Quit => self.quit = true,
+            Action::Suspend => self.signal = Some(libc::SIGTSTP),
+            Action::Abort => self.signal = Some(libc::SIGQUIT),
         }
     }
 
