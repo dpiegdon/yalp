@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `t` has a fourth view for stereo files: an x/y plot of left against right.
+  There, `y` turns it by 45° and `<` `>` scale it
+
 ## 1.0.0 - 2027-01-01
 
 ### Changed

@@ -573,6 +573,69 @@ fn switch_colors() {
 }
 
 #[test]
+fn xy_plot() {
+    // First half: the same on both sides. Second half: opposite.
+    let s: Vec<i16> = (0..8000)
+        .flat_map(|i| {
+            let v = ((i as f32 * 0.3).sin() * 32000.0) as i16;
+            [v, if i < 4000 { v } else { -v }]
+        })
+        .collect();
+    let mono = track("mono", 1, 8000, &[0; 8000]);
+    let mut r = Rig::new(vec![track("a", 2, 8000, &s), mono], 110, 40);
+    let views = |r: &Rig| r.app.lanes.iter().map(|l| l.view).collect::<Vec<_>>();
+    r.keys("ttt");
+    assert_eq!(views(&r), [View::Xy, View::Xy, View::Wave]);
+    // Where the trace is: columns of its first and last row, and its rows.
+    let trace = |r: &mut Rig| {
+        r.draw();
+        let area = r.app.wave;
+        let b = r.term.backend().buffer();
+        let end = r.app.lane_row(2) - 1 + area.y;
+        let rows: Vec<(u16, u16, u16)> = (area.y..end)
+            .filter_map(|y| {
+                let on = |x: &u16| {
+                    ('\u{2801}'..='\u{28ff}').contains(&b[(*x, y)].symbol().chars().next().unwrap())
+                };
+                let x: Vec<u16> = (area.x..area.right()).filter(on).collect();
+                Some((y, *x.first()?, *x.last()?))
+            })
+            .collect();
+        (rows[0], *rows.last().unwrap(), rows.len() as u16)
+    };
+    // Mono rises to the right, and is about as high as wide.
+    let (up, down, n) = trace(&mut r);
+    assert!(up.1 > down.2 + 15, "{up:?} {down:?}");
+    assert!((up.2 - down.1).abs_diff(2 * n) <= 3, "{up:?} {down:?} {n}");
+    // Turned, it is upright.
+    r.keys("y");
+    let (up, down, _) = trace(&mut r);
+    assert!(up.1.abs_diff(down.1) <= 1, "{up:?} {down:?}");
+    assert!(r.app.log_axis);
+    // Opposite channels fall to the right, or lie flat.
+    r.goto("0.7");
+    assert_eq!(trace(&mut r).2, 1);
+    r.keys("y");
+    let (up, down, _) = trace(&mut r);
+    assert!(up.2 + 15 < down.1, "{up:?} {down:?}");
+    // A selection is shown as a whole: here, both.
+    r.keys("a");
+    let (up, down, _) = trace(&mut r);
+    assert!(up.1 + 15 < up.2 && down.1 + 15 < down.2);
+    // Enlarged beyond the edges, at any size, and on either channel.
+    r.keys(">>>>jy<y");
+    for (w, h) in [(30, 7), (31, 12), (200, 20), (60, 90)] {
+        r.term.backend_mut().resize(w, h);
+        r.draw();
+    }
+    r.keys("t");
+    assert_eq!(views(&r), [View::Wave; 3]);
+    // One channel has nothing to plot against.
+    r.keys("jttt");
+    assert_eq!(views(&r), [View::Wave; 3]);
+}
+
+#[test]
 fn few_colors_while_rolling() {
     // 30 s, of which more than 10 are shown.
     let mut r = Rig::new(vec![track("a", 1, 1000, &[0; 30000])], 110, 24);

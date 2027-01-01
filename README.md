@@ -5,6 +5,7 @@ A fast, read-only multitrack audio player for the terminal.
 ![yalp repeating a selection](docs/screenshot.png)
 
 - Waveform and spectrogram per channel, zoom down to single samples
+- X/y plot of stereo files, like on an oscilloscope
 - Cursor, selection, repeat, mute and solo, by keyboard (vim-like) or mouse
 - Several files play together as stacked tracks
 - Reads WAV directly; converts anything else with ffmpeg, mpv, mplayer, vlc or sox

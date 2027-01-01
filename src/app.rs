@@ -18,6 +18,8 @@ pub const MAX_DOTS_PER_SAMPLE: f64 = 32.0;
 /// fixed playhead. Further out it turns pages instead.
 const CENTER_SECS: f64 = 10.0;
 pub const MIN_LANE: u16 = 2;
+/// How much an x/y plot shows.
+const XY_SECS: f64 = 0.05;
 const MESSAGE: Duration = Duration::from_secs(4);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -115,9 +117,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("=", "automatic channel heights"),
     ("Alt+=", "same, but silenced channels small"),
     ("", ""),
-    ("t T", "wave / spectrogram / both: channel / file"),
+    ("t T", "wave / spectrogram / both / x/y: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
-    ("< >", "spectrogram darker / brighter"),
+    ("", "x/y: turn by 45°, mono is upright"),
+    ("< >", "spectrogram darker / brighter, x/y smaller / larger"),
     ("C", "24-bit colours: unless rolling / always / never"),
     ("", ""),
     ("+ -", "zoom in / out"),
@@ -274,15 +277,13 @@ pub enum View {
     Wave,
     Spectrum,
     Both,
+    /// Left against right, over the space of both channels.
+    Xy,
 }
 
 impl View {
-    fn next(self) -> View {
-        match self {
-            View::Wave => View::Spectrum,
-            View::Spectrum => View::Both,
-            View::Both => View::Wave,
-        }
+    pub fn has_spectrum(self) -> bool {
+        matches!(self, View::Spectrum | View::Both)
     }
 }
 
@@ -336,6 +337,9 @@ pub struct App {
     pub brightest: f32,
     pub colors: Colors,
     pub full_color_supported: bool,
+    /// X/y plots: turned by 45 degrees, and enlarged by so many dB.
+    pub xy_turned: bool,
+    pub xy_gain: f32,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
 
@@ -416,6 +420,8 @@ impl App {
             brightest: -10.0,
             colors,
             full_color_supported,
+            xy_turned: false,
+            xy_gain: 0.0,
             reading: None,
             clipped: 0,
             clip_until: None,
@@ -1004,10 +1010,19 @@ impl App {
                 self.volume = (self.volume + d).clamp(-40.0, 20.0);
                 self.engine.set_gain(10f32.powf(self.volume / 20.0));
             }
-            Action::View => self.lanes[self.focus].view = self.lanes[self.focus].view.next(),
-            Action::ViewFile => {
-                let view = self.lanes[self.focus].view.next();
-                self.file_lanes().for_each(|l| l.view = view);
+            Action::View => self.next_view(false),
+            Action::ViewFile => self.next_view(true),
+            Action::Axis if self.lanes[self.focus].view == View::Xy => {
+                self.xy_turned = !self.xy_turned;
+                self.say(if self.xy_turned {
+                    "x/y turned by 45°: mono is upright"
+                } else {
+                    "x/y: left is across, right is up"
+                });
+            }
+            Action::Bright(d) if self.lanes[self.focus].view == View::Xy => {
+                self.xy_gain = (self.xy_gain + d.signum() * 6.0).clamp(0.0, 60.0);
+                self.say(&format!("x/y enlarged by {:.0} dB", self.xy_gain));
             }
             Action::Axis => {
                 self.log_axis = !self.log_axis;
@@ -1042,6 +1057,33 @@ impl App {
             Action::Quit => self.quit = true,
             Action::Suspend => self.signal = Some(libc::SIGTSTP),
             Action::Abort => self.signal = Some(libc::SIGQUIT),
+        }
+    }
+
+    fn next_view(&mut self, file: bool) {
+        let Lane { view, track, .. } = self.lanes[self.focus];
+        let next = match view {
+            View::Wave => View::Spectrum,
+            View::Spectrum => View::Both,
+            View::Both if self.tracks[track].wav.channels == 2 => View::Xy,
+            View::Both | View::Xy => View::Wave,
+        };
+        if file || next == View::Xy || view == View::Xy {
+            self.file_lanes().for_each(|l| l.view = next);
+        } else {
+            self.lanes[self.focus].view = next;
+        }
+    }
+
+    /// The part of the timeline to show in x/y plots: what was just played,
+    /// else the selection, else what follows the cursor.
+    pub fn xy_range(&self) -> (f64, f64) {
+        let window = XY_SECS * self.rate;
+        match (self.playhead, self.sel) {
+            (Some(p), _) if self.play == Play::Playing => (p - window, p),
+            (_, Some((a, b))) => (a as f64, b as f64),
+            (Some(p), _) => (p - window, p),
+            _ => (self.cursor as f64, self.cursor as f64 + window),
         }
     }
 
@@ -1113,7 +1155,7 @@ impl App {
             self.hover = hover;
             self.dirty = true;
         }
-        let over = matches!(hit, Some(Hit::Wave(i)) if self.lanes[i].view != View::Wave);
+        let over = matches!(hit, Some(Hit::Wave(i)) if self.lanes[i].view.has_spectrum());
         self.dirty |= over || self.reading.is_some();
         if m.kind == MouseEventKind::Moved {
             return;

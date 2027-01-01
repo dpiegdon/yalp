@@ -360,8 +360,24 @@ fn tracks(buf: &mut Buffer, app: &mut App) {
         if let Some(y) = to_screen(top + lane.height) {
             let hot = app.hover == Some(i);
             let style = Style::new().fg(if hot { CURSOR } else { FAINT });
-            put(buf, 0, y, &"─".repeat(buf.area.width as usize), style);
-            hits.push((Rect::new(0, y, buf.area.width, 1), Hit::Edge(i)));
+            // An x/y plot goes on beside the line between its channels.
+            let w = if lane.view == View::Xy && lane.ch == 0 {
+                view.x
+            } else {
+                buf.area.width
+            };
+            put(buf, 0, y, &"─".repeat(w as usize), style);
+            hits.push((Rect::new(0, y, w, 1), Hit::Edge(i)));
+        }
+        if lane.view == View::Xy && lane.ch == 0 {
+            let h = lane.height + 1 + app.lanes[i + 1].height;
+            let rows: Vec<(u16, u16)> = (0..h)
+                .filter_map(|r| Some((r, to_screen(top + r)?)))
+                .collect();
+            for &(_, y) in &rows {
+                hits.push((Rect::new(view.x, y, view.width, 1), Hit::Gutter(i)));
+            }
+            xy_plot(buf, app, i, h, &rows);
         }
         let rows: Vec<(u16, u16)> = (0..lane.height)
             .filter_map(|r| Some((r, to_screen(top + r)?)))
@@ -371,8 +387,13 @@ fn tracks(buf: &mut Buffer, app: &mut App) {
         }
         for &(r, y) in &rows {
             hits.push((Rect::new(0, y, view.x, 1), Hit::Gutter(i)));
-            hits.push((Rect::new(view.x, y, view.width, 1), Hit::Wave(i)));
+            if lane.view != View::Xy {
+                hits.push((Rect::new(view.x, y, view.width, 1), Hit::Wave(i)));
+            }
             gutter(buf, app, i, r, y, &mut hits);
+        }
+        if lane.view == View::Xy {
+            continue;
         }
         let color = if app.audible(i) {
             color
@@ -429,6 +450,7 @@ fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<
                     View::Wave => " ~ ",
                     View::Spectrum => " ▒ ",
                     View::Both => " ~▒",
+                    View::Xy => "x/y",
                 };
                 put(buf, 5, y, label, Style::new().fg(TEXT).bg(BUTTON));
                 hits.push((Rect::new(5, y, 3, 1), Hit::View(i)));
@@ -631,6 +653,124 @@ fn wave(buf: &mut Buffer, app: &App, i: usize, color: Color, height: u16, rows: 
     }
 }
 
+/// The left channel against the right, as on an oscilloscope: samples are
+/// joined by lines, and brighter where the beam spends more time.
+fn xy_plot(buf: &mut Buffer, app: &App, i: usize, height: u16, rows: &[(u16, u16)]) {
+    let view = app.wave;
+    let lane = &app.lanes[i];
+    let wav = &app.tracks[lane.track].wav;
+    // A square with a cell in its centre. Cells are twice as high as wide.
+    let h = (height.min(view.width.div_ceil(2)) as usize - 1) | 1;
+    let h = if h > height as usize { h - 2 } else { h };
+    let w = 2 * h - 1;
+    let size = (2 * w - 1) as f32;
+    let (left, top) = ((view.width as usize - w) / 2, (height as usize - h) / 2);
+    let mut canvas = Canvas {
+        w,
+        h,
+        cells: vec![0; w * h],
+    };
+    let mut energy = vec![0f32; w * h];
+
+    let ratio = wav.rate as f64 / app.rate;
+    let (a, b) = app.xy_range();
+    let from = (a.max(0.0) * ratio).round() as u64;
+    let to = ((b.max(0.0) * ratio).round() as u64).min(wav.frames);
+    let gain = 10f32.powf(app.xy_gain / 20.0);
+    let dot = |n: u64| {
+        let (l, r) = (wav.sample(n as i64, 0), wav.sample(n as i64, 1));
+        let (x, y) = if app.xy_turned {
+            ((r - l) / 2.0, (l + r) / 2.0)
+        } else {
+            (l, r)
+        };
+        let at = |v: f32| ((v * gain).clamp(-1.0, 1.0) + 1.0) * 0.5 * size;
+        // The plot is a little higher than wide: keep it in the middle.
+        (at(x), at(-y) + (h * 4 - 2 * w) as f32 / 2.0)
+    };
+    // Of a long selection, pieces spread evenly have to do.
+    const PIECE: u64 = 1000;
+    const PIECES: u64 = 200;
+    let len = to.saturating_sub(from);
+    let (step, piece) = if len > PIECE * PIECES {
+        (len / PIECES, PIECE)
+    } else {
+        (len.max(1), len)
+    };
+    for start in (from..to).step_by(step as usize) {
+        let mut last = dot(start);
+        for n in start..(start + piece).min(to) {
+            let p = dot(n);
+            let (dx, dy) = (p.0 - last.0, p.1 - last.1);
+            let steps = dx.abs().max(dy.abs()).ceil().max(1.0);
+            for s in 1..=steps as usize {
+                let t = s as f32 / steps;
+                let x = (last.0 + dx * t).round() as usize;
+                let y = (last.1 + dy * t).round() as usize;
+                canvas.vline(x, y, y);
+                energy[y / 4 * w + x / 2] += 1.0 / steps;
+            }
+            last = p;
+        }
+    }
+
+    let most = energy.iter().fold(0f32, |a, &b| a.max(b)).ln_1p();
+    let full = app.draw_full_color();
+    let silent = !app.audible(i) && !app.audible(i + 1);
+    for &(row, y) in rows {
+        let Some(r) = (row as usize).checked_sub(top).filter(|r| *r < h) else {
+            continue;
+        };
+        for c in 0..w {
+            let cell = &mut buf[(view.x + (left + c) as u16, y)];
+            let bits = canvas.cells[r * w + c];
+            if bits != 0 {
+                let level = energy[r * w + c].ln_1p() / most;
+                cell.set_char(char::from_u32(0x2800 + bits as u32).unwrap())
+                    .set_fg(if silent {
+                        Color::Indexed(240)
+                    } else {
+                        // Even the faintest trace is to be seen.
+                        heat(0.35 + 0.6 * level, full)
+                    });
+                continue;
+            }
+            let axis = match (r == h / 2, c == w / 2) {
+                (true, true) => '┼',
+                (true, _) => '─',
+                (_, true) => '│',
+                _ => continue,
+            };
+            cell.set_char(axis).set_fg(FAINT);
+        }
+    }
+    let secs = (b - a) / app.rate;
+    let mut text = if secs < 1.0 {
+        format!("{:.0} ms", secs * 1000.0)
+    } else {
+        format!("{secs:.1} s")
+    };
+    if app.xy_gain > 0.0 {
+        text += &format!(" {:+.0} dB", app.xy_gain);
+    }
+    let right = left + w - 1;
+    let labels = if app.xy_turned {
+        [(left, top, "L"), (right, top, "R")]
+    } else {
+        [(right, top + h / 2, "L"), (left + w / 2, top, "R")]
+    };
+    for &(row, y) in rows {
+        for (x, r, name) in labels {
+            if r == row as usize {
+                put(buf, view.x + x as u16, y, name, Style::new().fg(TEXT));
+            }
+        }
+        if row == 0 && left > text.len() {
+            put(buf, view.x, y, &text, Style::new().fg(DIM));
+        }
+    }
+}
+
 /// First spectrogram column on screen. They are two dots wide, like a cell.
 fn first_column(app: &App) -> i64 {
     app.first_dot().div_euclid(2)
@@ -641,7 +781,7 @@ fn request_spectrum(app: &mut App) {
     let lanes: Vec<(usize, usize)> = (0..app.lanes.len())
         .filter(|&i| {
             let row = app.lane_row(i);
-            app.lanes[i].view != View::Wave && row < bottom && row + app.lanes[i].height > top
+            app.lanes[i].view.has_spectrum() && row < bottom && row + app.lanes[i].height > top
         })
         .map(|i| (app.lanes[i].track, app.lanes[i].ch))
         .collect();
