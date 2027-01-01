@@ -169,7 +169,7 @@ fn deck(buf: &mut Buffer, app: &mut App, area: Rect) {
         " ► Play  "
     };
     let buttons = [
-        (" |◄ ", Action::ToStart, false),
+        (" |◄ ", Action::Restart, false),
         (play, Action::PlayPause, playing),
         (" ■ Stop ", Action::Stop, false),
         (" Repeat ", Action::Repeat, app.repeat),
@@ -178,7 +178,7 @@ fn deck(buf: &mut Buffer, app: &mut App, area: Rect) {
             Action::Follow,
             app.follow,
         ),
-        (" Samples ", Action::Samples, app.samples_shown()),
+        (" Exact ", Action::Exact, app.exact_shown()),
         (" ? ", Action::Help, false),
     ];
     let mut x = 0;

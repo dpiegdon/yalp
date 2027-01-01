@@ -505,6 +505,59 @@ fn silenced_channels_shrink() {
     assert_eq!(heights(&r), equal);
 }
 
+#[test]
+fn shift_applies_to_the_file() {
+    let t = |n| track(n, 2, 8000, &[0; 4000]);
+    let mut r = Rig::new(vec![t("a"), t("b")], 80, 40);
+    r.keys("jjsST");
+    let lanes = |r: &Rig| {
+        r.app
+            .lanes
+            .iter()
+            .map(|l| (l.solo, l.view))
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = ((false, View::Wave), (true, View::Spectrum));
+    assert_eq!(lanes(&r), [a, a, b, b]);
+    assert!(!r.app.audible(0) && r.app.audible(2) && r.app.audible(3));
+    r.keys("S");
+    assert!(r.app.lanes.iter().all(|l| !l.solo));
+}
+
+#[test]
+fn restart_button() {
+    let mut r = Rig::ramp();
+    // Not playing: just go to the start.
+    r.goto("5");
+    r.click(1, 0);
+    assert_eq!((r.app.cursor, r.app.play), (0, Play::Stopped));
+    // Playing from the middle: back to the start, and play on.
+    r.goto("5");
+    r.keys(" ");
+    r.click(1, 0);
+    assert_eq!((r.app.playhead, r.app.play), (Some(0.0), Play::Playing));
+    // Playing a selection: to its start, and keep it.
+    r.keys("x");
+    r.goto("5");
+    r.keys("LL \u{2e}R");
+    assert_eq!(
+        (r.app.sel, r.app.playhead),
+        (Some((5000, 5200)), Some(5000.0))
+    );
+}
+
+#[test]
+fn heights_with_alt() {
+    let mut r = Rig::ramp();
+    let h = |r: &Rig| [r.app.lanes[0].height, r.app.lanes[1].height];
+    let [a, b] = h(&r);
+    r.key(KeyCode::Char('j'), KeyModifiers::ALT);
+    assert_eq!(h(&r), [a + 1, b]);
+    r.key(KeyCode::Up, KeyModifiers::ALT);
+    r.key(KeyCode::Char('K'), KeyModifiers::ALT | KeyModifiers::SHIFT);
+    assert_eq!((h(&r), r.app.focus), ([a - 1, b - 1], 0));
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {

@@ -29,7 +29,9 @@ pub enum Action {
     Stop,
     Repeat,
     Follow,
-    Samples,
+    Exact,
+    /// Play again from the start of what is playing, else go to the start.
+    Restart,
     ToStart,
     ToEnd,
     /// Move the cursor by cells; `true` extends the selection.
@@ -57,6 +59,8 @@ pub enum Action {
     Solo,
     /// Mute all channels of the focused file, or unmute if all are muted.
     MuteFile,
+    /// The same for solo.
+    SoloFile,
     ClearMuteSolo,
     Height(i32),
     HeightAll(i32),
@@ -64,9 +68,9 @@ pub enum Action {
     /// Automatic, but with channels that cannot be heard as small as possible.
     HeightActive,
     Volume(f32),
-    /// Next view for the focused lane, or for all.
+    /// Next view for the focused lane, or for all of its file.
     View,
-    ViewAll,
+    ViewFile,
     Axis,
     /// Brightness of spectrograms, in dB.
     Bright(f32),
@@ -79,6 +83,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Enter", "play from cursor / selection start"),
     ("x", "stop"),
     ("r", "repeat on/off"),
+    ("R", "restart from the beginning"),
     (", .", "skip back / ahead, 1/10 of the view"),
     ("( )", "volume"),
     ("f", "follow playhead / locked view"),
@@ -98,13 +103,14 @@ pub const HELP: &[(&str, &str)] = &[
     ("", ""),
     ("j k  ↓ ↑", "focus channel"),
     ("m s", "mute / solo channel"),
-    ("M", "mute all channels of the file"),
+    ("M S", "mute / solo all channels of the file"),
     ("u", "clear all mutes and solos"),
-    ("[ ]  { }", "channel height: this / all"),
+    ("Alt+j k  [ ]", "channel height"),
+    ("Alt+J K  { }", "height of all channels"),
     ("=", "automatic channel heights"),
     ("Alt+=", "same, but silenced channels small"),
     ("", ""),
-    ("t T", "wave / spectrogram / both: this / all"),
+    ("t T", "wave / spectrogram / both: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
     ("< >", "spectrogram darker / brighter"),
     ("", ""),
@@ -132,6 +138,15 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('e') if ctrl => ScrollLanes(1),
         KeyCode::Char('y') if ctrl => ScrollLanes(-1),
         KeyCode::Char(_) if ctrl => return None,
+        // Down is larger, as when dragging the lower edge.
+        KeyCode::Char('j') if alt => Height(1),
+        KeyCode::Char('k') if alt => Height(-1),
+        KeyCode::Char('J') if alt => HeightAll(1),
+        KeyCode::Char('K') if alt => HeightAll(-1),
+        KeyCode::Down if alt && shift => HeightAll(1),
+        KeyCode::Up if alt && shift => HeightAll(-1),
+        KeyCode::Down if alt => Height(1),
+        KeyCode::Up if alt => Height(-1),
         KeyCode::Char('=') if alt => HeightActive,
         KeyCode::Char('h') if alt => Samplewise(-1, false),
         KeyCode::Char('l') if alt => Samplewise(1, false),
@@ -145,8 +160,9 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Enter => PlayFromCursor,
         KeyCode::Char('x') => Stop,
         KeyCode::Char('r') => Repeat,
+        KeyCode::Char('R') => Restart,
         KeyCode::Char('f') => Follow,
-        KeyCode::Char('e') => Samples,
+        KeyCode::Char('e') => Exact,
         KeyCode::Char('0' | '^') | KeyCode::Home => ToStart,
         KeyCode::Char('$') | KeyCode::End => ToEnd,
         KeyCode::Char('h') => Cells(-1, false),
@@ -178,6 +194,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('m') => Mute,
         KeyCode::Char('s') => Solo,
         KeyCode::Char('M') => MuteFile,
+        KeyCode::Char('S') => SoloFile,
         KeyCode::Char('u') => ClearMuteSolo,
         KeyCode::Char('[') => Height(-1),
         KeyCode::Char(']') => Height(1),
@@ -187,7 +204,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('(') => Volume(-1.0),
         KeyCode::Char(')') => Volume(1.0),
         KeyCode::Char('t') => View,
-        KeyCode::Char('T') => ViewAll,
+        KeyCode::Char('T') => ViewFile,
         KeyCode::Char('y') => Axis,
         KeyCode::Char('<') => Bright(-5.0),
         KeyCode::Char('>') => Bright(5.0),
@@ -782,7 +799,16 @@ impl App {
                     self.follow_playhead();
                 }
             }
-            Action::Samples => self.toggle_samples(),
+            Action::Exact => self.toggle_exact(),
+            Action::Restart => {
+                let playing = self.play == Play::Playing;
+                if !(playing && self.region_is_sel) {
+                    self.step_cursor(-self.len, false);
+                }
+                if playing {
+                    self.play_at(self.region.0, self.region);
+                }
+            }
             Action::ToStart => self.step_cursor(-self.len, false),
             Action::ToEnd => self.step_cursor(self.len, false),
             Action::Cells(n, ext) => {
@@ -873,10 +899,13 @@ impl App {
             Action::Mute => self.toggle_mute(self.focus),
             Action::Solo => self.toggle_solo(self.focus),
             Action::MuteFile => {
-                let track = self.lanes[self.focus].track;
-                let mut file: Vec<_> = self.lanes.iter_mut().filter(|l| l.track == track).collect();
-                let mute = !file.iter().all(|l| l.mute);
-                file.iter_mut().for_each(|l| l.mute = mute);
+                let on = !self.file_lanes().all(|l| l.mute);
+                self.file_lanes().for_each(|l| l.mute = on);
+                self.update_audible();
+            }
+            Action::SoloFile => {
+                let on = !self.file_lanes().all(|l| l.solo);
+                self.file_lanes().for_each(|l| l.solo = on);
                 self.update_audible();
             }
             Action::ClearMuteSolo => {
@@ -905,9 +934,9 @@ impl App {
                 self.engine.set_gain(10f32.powf(self.volume / 20.0));
             }
             Action::View => self.lanes[self.focus].view = self.lanes[self.focus].view.next(),
-            Action::ViewAll => {
+            Action::ViewFile => {
                 let view = self.lanes[self.focus].view.next();
-                self.lanes.iter_mut().for_each(|l| l.view = view);
+                self.file_lanes().for_each(|l| l.view = view);
             }
             Action::Axis => {
                 self.log_axis = !self.log_axis;
@@ -931,7 +960,7 @@ impl App {
         }
     }
 
-    fn toggle_samples(&mut self) {
+    fn toggle_exact(&mut self) {
         if let Some((start, spp)) = self.unzoomed.take() {
             (self.start, self.spp) = (start, spp);
             self.fit = false;
@@ -953,8 +982,14 @@ impl App {
         }
     }
 
-    pub fn samples_shown(&self) -> bool {
+    pub fn exact_shown(&self) -> bool {
         self.unzoomed.is_some()
+    }
+
+    /// All channels of the focused file.
+    fn file_lanes(&mut self) -> impl Iterator<Item = &mut Lane> {
+        let track = self.lanes[self.focus].track;
+        self.lanes.iter_mut().filter(move |l| l.track == track)
     }
 
     fn toggle_mute(&mut self, i: usize) {
