@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering::*},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// What the original file was, before conversion.
@@ -32,6 +32,10 @@ struct Probe {
 
 const TOOLS: [&str; 5] = ["ffmpeg", "mpv", "mplayer", "vlc", "sox"];
 
+/// A converter that has written nothing for this long is not going to. vlc for
+/// one may hang on files it cannot read.
+const STALL: Duration = Duration::from_secs(10);
+
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_sigint(_: libc::c_int) {
@@ -45,7 +49,7 @@ pub fn open(path: &Path) -> Result<(Wav, Option<Origin>), String> {
         Err(WavError::Io(e)) => Err(e.to_string()),
         Err(WavError::Unsupported(why)) => convert(path)
             .map(|(w, o)| (w, Some(o)))
-            .map_err(|e| format!("{why}, and could not convert it: {e}")),
+            .map_err(|e| format!("{why}, and cannot convert it: {e}")),
     }
 }
 
@@ -61,16 +65,27 @@ fn convert(path: &Path) -> Result<(Wav, Origin), String> {
         return Err(format!("none of these is installed: {}", TOOLS.join(", ")));
     }
 
+    let probe = ffprobe(&input);
+    // Other tools know no more formats, but may take a text file for a playlist
+    // and open what it mentions. Still do as told if one was asked for.
+    if only.is_none() && probe.as_ref().is_some_and(|p| p.codec.is_none()) {
+        return Err("there is no audio in it".into());
+    }
+
     // A handler (rather than the default action) so the temporary directory
     // is removed when the user gives up with Ctrl-C.
     let old = unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
-    let result = convert_with(&input, &tools);
+    let result = convert_with(&input, &tools, probe);
     unsafe { libc::signal(libc::SIGINT, old) };
     result
 }
 
-fn convert_with(input: &Path, tools: &[&'static str]) -> Result<(Wav, Origin), String> {
-    let mut probe = ffprobe(input).unwrap_or_default();
+fn convert_with(
+    input: &Path,
+    tools: &[&'static str],
+    probe: Option<Probe>,
+) -> Result<(Wav, Origin), String> {
+    let mut probe = probe.unwrap_or_default();
     let mut errors = Vec::new();
     for &tool in tools {
         let dir = temp_dir().map_err(|e| format!("no temporary directory: {e}"))?;
@@ -206,6 +221,8 @@ fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Resul
         .into_owned();
     let expected = probe.duration.zip(probe.bytes_per_sec).map(|(d, b)| d * b);
     let mut polls = 0u32;
+    let mut written = 0;
+    let mut last_progress = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             break s;
@@ -215,8 +232,22 @@ fn run(tool: &'static str, input: &Path, dir: &Path, probe: &mut Probe) -> Resul
             let _ = child.wait();
             break Default::default();
         }
+        if polls % 20 == 10 {
+            let size = fs::metadata(dir.join("out.wav")).map_or(0, |m| m.len());
+            if size != written {
+                written = size;
+                last_progress = Instant::now();
+            } else if last_progress.elapsed() > STALL {
+                let _ = child.kill();
+                let _ = child.wait();
+                if tty {
+                    eprint!("\r\x1b[K");
+                }
+                return Err("got stuck".into());
+            }
+        }
         if tty && polls % 20 == 10 {
-            let size = fs::metadata(dir.join("out.wav")).map_or(0, |m| m.len()) as f64;
+            let size = written as f64;
             let progress = match expected {
                 Some(e) if e > 0.0 && tool == "ffmpeg" => {
                     format!("{:.0}%", (size / e * 100.0).min(99.0))
@@ -375,6 +406,14 @@ mod tests {
              [FORMAT]\nnb_streams=1\nbit_rate=900000\n",
         );
         assert_eq!((p.pcm, p.bitrate), (Some("pcm_s24le"), Some(900000)));
+    }
+
+    #[test]
+    fn text_has_no_audio() {
+        let p = parse_ffprobe("");
+        assert!(p.codec.is_none());
+        let p = parse_ffprobe("[FORMAT]\nnb_streams=1\nduration=N/A\n[/FORMAT]\n");
+        assert!(p.codec.is_none());
     }
 
     #[test]
