@@ -1,0 +1,273 @@
+//! Drives the whole application, minus terminal and sound device.
+
+use crate::{app::*, peaks::Peaks, ui, wav::tests::wav_i16, Track};
+use ratatui::{backend::TestBackend, crossterm::event::*, Terminal};
+use std::sync::Arc;
+
+struct Rig {
+    app: App,
+    term: Terminal<TestBackend>,
+}
+
+fn track(name: &str, ch: u16, rate: u32, s: &[i16]) -> Track {
+    let wav = wav_i16(ch, rate, s);
+    let peaks = Peaks::new(&wav);
+    peaks.work(&wav);
+    Track {
+        name: name.into(),
+        wav,
+        peaks,
+        origin: None,
+    }
+}
+
+impl Rig {
+    fn new(tracks: Vec<Track>, w: u16, h: u16) -> Rig {
+        let mut r = Rig {
+            app: App::new(Arc::new(tracks)),
+            term: Terminal::new(TestBackend::new(w, h)).unwrap(),
+        };
+        r.draw();
+        r
+    }
+    /// A 10 s stereo file at 1000 Hz, where sample n is n.
+    fn ramp() -> Rig {
+        let s: Vec<i16> = (0..20000).map(|i| (i / 2) as i16).collect();
+        Rig::new(vec![track("ramp.wav", 2, 1000, &s)], 119, 24)
+    }
+    fn draw(&mut self) -> String {
+        self.term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
+        let b = self.term.backend().buffer();
+        b.content
+            .chunks(b.area.width as usize)
+            .map(|r| r.iter().map(|c| c.symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+    fn key(&mut self, code: KeyCode, m: KeyModifiers) {
+        self.app.key(KeyEvent::new(code, m));
+        self.draw();
+    }
+    fn keys(&mut self, s: &str) {
+        for c in s.chars() {
+            self.key(KeyCode::Char(c), KeyModifiers::NONE);
+        }
+    }
+    fn mouse(&mut self, kind: MouseEventKind, x: u16, y: u16, modifiers: KeyModifiers) {
+        self.app.mouse(MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers,
+        });
+        self.draw();
+    }
+    fn click(&mut self, x: u16, y: u16) {
+        self.mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            x,
+            y,
+            KeyModifiers::NONE,
+        );
+        self.mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            x,
+            y,
+            KeyModifiers::NONE,
+        );
+    }
+    fn goto(&mut self, t: &str) {
+        self.keys("g");
+        self.keys(t);
+        self.key(KeyCode::Enter, KeyModifiers::NONE);
+    }
+}
+
+const NONE: KeyModifiers = KeyModifiers::NONE;
+const LEFT: MouseButton = MouseButton::Left;
+
+#[test]
+fn shows_file_info_and_exact_values() {
+    let mut r = Rig::ramp();
+    r.goto("1:0"); // past the end: clamps
+    assert_eq!(r.app.cursor, 10000);
+    r.goto("1.234");
+    assert_eq!(r.app.cursor, 1234);
+    let s = r.draw();
+    assert!(s.contains("1 kHz · 16 bit · stereo · 32 kb/s"), "{s}");
+    assert!(s.contains("1234 "), "{s}");
+    r.keys("e");
+    let s = r.draw();
+    for n in 1232..1237 {
+        assert!(s.contains(&format!(" {n}")), "{n} missing:\n{s}");
+    }
+    assert!(s.contains('●'));
+    r.keys("e");
+    assert_eq!(r.app.start, 0.0);
+    r.goto("#77");
+    r.goto("+1");
+    assert_eq!(r.app.cursor, 1077);
+}
+
+#[test]
+fn click_drag_and_extend() {
+    let mut r = Rig::ramp();
+    // 100 columns for 10000 frames.
+    r.click(19 + 10, 5);
+    assert!((1000..1100).contains(&r.app.cursor), "{}", r.app.cursor);
+    assert_eq!(r.app.sel, None);
+    r.mouse(MouseEventKind::Down(LEFT), 19 + 20, 5, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), 19 + 40, 6, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), 19 + 40, 6, NONE);
+    let (a, b) = r.app.sel.unwrap();
+    assert!((2000..2100).contains(&a) && (4000..4100).contains(&b));
+    // Grab the left edge.
+    r.mouse(MouseEventKind::Down(LEFT), 19 + 20, 5, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), 19 + 30, 5, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), 19 + 30, 5, NONE);
+    let (a2, b2) = r.app.sel.unwrap();
+    assert!((3000..3100).contains(&a2) && b2 == b);
+    // Right click extends the nearer end.
+    r.mouse(MouseEventKind::Down(MouseButton::Right), 19 + 60, 5, NONE);
+    r.mouse(MouseEventKind::Up(MouseButton::Right), 19 + 60, 5, NONE);
+    assert_eq!(r.app.sel.unwrap().0, a2);
+    assert!(r.app.sel.unwrap().1 >= 6000);
+}
+
+#[test]
+fn vim_keys_select() {
+    let mut r = Rig::ramp();
+    r.keys("lll");
+    assert_eq!((r.app.cursor, r.app.sel), (300, None));
+    r.keys("vllh");
+    assert_eq!(r.app.sel, Some((300, 400)));
+    r.keys("oh"); // now move the start
+    assert_eq!(r.app.sel, Some((200, 400)));
+    r.key(KeyCode::Esc, NONE);
+    assert_eq!((r.app.sel, r.app.visual, r.app.cursor), (None, false, 200));
+    r.keys("LL");
+    assert_eq!(r.app.sel, Some((200, 400)));
+    r.key(KeyCode::Char('l'), KeyModifiers::ALT);
+    assert_eq!((r.app.cursor, r.app.sel), (401, None));
+    r.keys("j");
+    assert_eq!(r.app.focus, 1);
+    r.keys("a");
+    assert_eq!(r.app.sel, Some((0, 10000)));
+    r.keys("$0");
+    assert_eq!((r.app.cursor, r.app.sel), (0, None));
+}
+
+#[test]
+fn zoom_keeps_the_place_under_the_pointer() {
+    let mut r = Rig::ramp();
+    let at = |r: &Rig| r.app.start + (70.0 * 2.0 + 0.5) * r.app.spp;
+    let before = at(&r);
+    for _ in 0..10 {
+        r.mouse(MouseEventKind::ScrollUp, 19 + 70, 5, KeyModifiers::CONTROL);
+    }
+    assert!(r.app.spp < 10.0);
+    assert!((at(&r) - before).abs() < 100.0, "{} {before}", at(&r));
+    let start = r.app.start;
+    r.mouse(MouseEventKind::ScrollDown, 50, 5, KeyModifiers::SHIFT);
+    assert!(r.app.start > start);
+    r.keys("z");
+    assert_eq!((r.app.start, r.app.span()), (0.0, 10000.0));
+    // Never beyond the limits, however often.
+    r.keys(&"+".repeat(40));
+    assert_eq!(r.app.spp, 1.0 / MAX_DOTS_PER_SAMPLE);
+    r.keys(&"-".repeat(40));
+    assert_eq!(r.app.span(), 10000.0);
+}
+
+#[test]
+fn mute_solo_and_heights_by_mouse() {
+    let mut r = Rig::ramp();
+    let find = |r: &Rig, want: Hit| {
+        r.app
+            .hits
+            .iter()
+            .find(|(_, h)| *h == want)
+            .map(|(r, _)| (r.x, r.y))
+            .unwrap()
+    };
+    let (x, y) = find(&r, Hit::Solo(0));
+    r.click(x + 1, y);
+    assert!(r.app.audible(0) && !r.app.audible(1));
+    let (x, y) = find(&r, Hit::Mute(0));
+    r.click(x, y);
+    assert!(!r.app.audible(0) && !r.app.audible(1));
+    r.keys("M");
+    assert!(r.app.audible(0) && r.app.audible(1));
+    let (h, h1) = (r.app.lanes[0].height, r.app.lanes[1].height);
+    let (_, y) = find(&r, Hit::Edge(0));
+    r.mouse(MouseEventKind::Down(LEFT), 40, y, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), 40, y + 3, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), 40, y + 3, NONE);
+    assert_eq!(r.app.lanes[0].height, h + 3);
+    assert_eq!(r.app.lanes[1].height, h1);
+    r.keys("[[[[[[[[[[[[[[[[[");
+    assert_eq!(r.app.lanes[0].height, MIN_LANE);
+    r.keys("=");
+    assert_eq!(r.app.lanes[0].height, h);
+}
+
+#[test]
+fn many_lanes_scroll() {
+    let t = (0..12)
+        .map(|i| track(&format!("t{i}.wav"), 2, 8000, &[0; 4000]))
+        .collect();
+    let mut r = Rig::new(t, 80, 20);
+    assert!(!r.draw().contains("t11.wav"));
+    r.keys(&"j".repeat(30));
+    assert_eq!(r.app.focus, 23);
+    assert!(r.draw().contains("t11.wav"));
+    r.keys(&"k".repeat(30));
+    assert_eq!(r.app.vscroll, 0);
+    r.mouse(MouseEventKind::ScrollDown, 40, 8, NONE);
+    assert_eq!(r.app.vscroll, 3);
+}
+
+#[test]
+fn different_rates_line_up() {
+    // One second each: the peak in the middle must be in the same column.
+    let spike = |n: usize| {
+        let mut s = vec![0i16; n];
+        s[n / 2] = 32767;
+        s
+    };
+    let t = vec![
+        track("a", 1, 8000, &spike(8000)),
+        track("b", 1, 48000, &spike(48000)),
+    ];
+    let mut r = Rig::new(t, 119, 24);
+    r.goto("0.5");
+    assert_eq!(r.app.cursor, 24000);
+    let s = r.draw();
+    assert_eq!(s.matches("32767").count(), 2, "{s}");
+}
+
+#[test]
+fn survives_any_size_and_zoom() {
+    let mut r = Rig::ramp();
+    for (w, h) in [(1, 1), (29, 7), (30, 8), (80, 24), (300, 90)] {
+        r.term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        r.draw();
+        for k in ["+++++++", "e", "e", "z", "$", "e", "?", "q", "-", "0"] {
+            r.keys(k);
+        }
+    }
+    let mut one = Rig::new(vec![track("one", 1, 48000, &[5])], 80, 24);
+    one.keys("+e-evlZz$");
+}
+
+/// Every mouse-reachable action has to be reachable from the keyboard too.
+#[test]
+fn buttons_have_keys() {
+    let r = Rig::ramp();
+    for (_, h) in &r.app.hits {
+        if let Hit::Button(a) = h {
+            let found =
+                (' '..='~').any(|c| key_action(&KeyEvent::new(KeyCode::Char(c), NONE)) == Some(*a));
+            assert!(found, "{a:?}");
+        }
+    }
+}

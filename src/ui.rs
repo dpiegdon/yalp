@@ -1,0 +1,651 @@
+//! Drawing. Also records what is where, so that the mouse can find it.
+
+use crate::{
+    app::{Action, App, Hit, Play, HELP, MIN_LANE},
+    peaks, Track,
+};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    Frame,
+};
+
+const GUTTER: u16 = 19;
+const WAVES: [Color; 6] = [
+    Color::Indexed(75),
+    Color::Indexed(114),
+    Color::Indexed(179),
+    Color::Indexed(176),
+    Color::Indexed(80),
+    Color::Indexed(209),
+];
+const DIM: Color = Color::Indexed(244);
+const FAINT: Color = Color::Indexed(238);
+const TEXT: Color = Color::Indexed(252);
+const SELECTED: Color = Color::Indexed(24);
+const CURSOR: Color = Color::Indexed(228);
+const PLAYHEAD: Color = Color::Indexed(203);
+const BUTTON: Color = Color::Indexed(236);
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let area = f.area();
+    let buf = f.buffer_mut();
+    app.hits.clear();
+    if area.width < GUTTER + 10 || area.height < 7 {
+        buf.set_stringn(
+            0,
+            0,
+            "terminal too small",
+            area.width as usize,
+            Style::new(),
+        );
+        return;
+    }
+    app.wave = Rect::new(GUTTER, 2, area.width - GUTTER, area.height - 4);
+    if app.auto_height {
+        auto_heights(app);
+    }
+    let last = app.lanes.len() - 1;
+    app.content_rows = app.lane_row(last) + app.lanes[last].height + 1;
+    app.clamp_view();
+
+    deck(buf, app, area);
+    ruler(buf, app);
+    tracks(buf, app);
+    scrollbar(buf, app);
+    status(buf, app, Rect::new(0, area.height - 1, area.width, 1));
+    if app.help {
+        help(buf, area);
+    }
+}
+
+/// Share the screen equally, as long as every lane stays usable.
+fn auto_heights(app: &mut App) {
+    let n = app.lanes.len() as u16;
+    let room = app.wave.height.saturating_sub(app.tracks.len() as u16 + n);
+    let (each, extra) = (room / n, room % n);
+    for (i, l) in app.lanes.iter_mut().enumerate() {
+        l.height = (each + ((i as u16) < extra) as u16).max(MIN_LANE + 1);
+    }
+}
+
+fn put(buf: &mut Buffer, x: u16, y: u16, text: &str, style: Style) -> u16 {
+    let room = buf.area.width.saturating_sub(x);
+    buf.set_stringn(x, y, text, room as usize, style).0
+}
+
+fn width(s: &str) -> u16 {
+    s.chars().count() as u16
+}
+
+fn deck(buf: &mut Buffer, app: &mut App, area: Rect) {
+    let playing = app.play == Play::Playing;
+    let play = if playing {
+        " ‖ Pause "
+    } else {
+        " ► Play  "
+    };
+    let buttons = [
+        (" |◄ ", Action::ToStart, false),
+        (play, Action::PlayPause, playing),
+        (" ■ Stop ", Action::Stop, false),
+        (" Loop ", Action::Loop, app.looping),
+        (
+            if app.follow { " Follow " } else { " Locked " },
+            Action::Follow,
+            app.follow,
+        ),
+        (" Samples ", Action::Samples, app.samples_shown()),
+        (" ? ", Action::Help, false),
+    ];
+    let mut x = 0;
+    for (label, action, on) in buttons {
+        let style = if on {
+            Style::new().fg(Color::Black).bg(WAVES[0])
+        } else {
+            Style::new().fg(TEXT).bg(BUTTON)
+        };
+        app.hits
+            .push((Rect::new(x, 0, width(label), 1), Hit::Button(action)));
+        x = put(buf, x, 0, label, style) + 1;
+    }
+    let pos = app.playhead.unwrap_or(app.cursor as f64);
+    let hours = app.len >= 3600.0 * app.rate;
+    let time = format!(
+        "{} / {}",
+        clock(pos / app.rate, 3, hours),
+        clock(app.len / app.rate, 3, hours)
+    );
+    let tx = area.width.saturating_sub(width(&time) + 1);
+    if tx >= x {
+        put(
+            buf,
+            tx,
+            0,
+            &time,
+            Style::new().fg(TEXT).add_modifier(Modifier::BOLD),
+        );
+    }
+    let clip = app.clip_until.is_some();
+    let vol = if clip {
+        " CLIP ".into()
+    } else {
+        format!("{:+.0} dB", app.volume)
+    };
+    let vx = tx.saturating_sub(width(&vol) + 2);
+    if vx >= x {
+        let style = if clip {
+            Style::new().fg(Color::White).bg(Color::Red)
+        } else {
+            Style::new().fg(DIM)
+        };
+        put(buf, vx, 0, &vol, style);
+        app.hits
+            .push((Rect::new(vx, 0, width(&vol), 1), Hit::Volume));
+    }
+}
+
+/// `1:02:03.456` with the given number of decimals.
+pub fn clock(secs: f64, decimals: usize, hours: bool) -> String {
+    let unit = 10u64.pow(decimals as u32);
+    let t = (secs.max(0.0) * unit as f64 + 1e-6).floor() as u64;
+    let (s, frac) = (t / unit, t % unit);
+    let mut out = if hours || s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    };
+    if decimals > 0 {
+        out += &format!(".{frac:0decimals$}");
+    }
+    out
+}
+
+fn ruler(buf: &mut Buffer, app: &mut App) {
+    let w = app.wave;
+    let y = 1;
+    app.hits.push((Rect::new(w.x, y, w.width, 1), Hit::Ruler));
+    buf.set_style(Rect::new(0, y, buf.area.width, 1), Style::new().fg(DIM));
+    // At least this many timeline frames between labels.
+    let min = 16.0 * 2.0 * app.spp;
+    let by_sample = app.spp < 0.5;
+    let (step, decimals) = if by_sample {
+        (
+            [1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+                .into_iter()
+                .find(|s| *s >= min)
+                .unwrap_or(100.0),
+            0,
+        )
+    } else {
+        nice_step(min / app.rate)
+    };
+    let step_frames = if by_sample { step } else { step * app.rate };
+    let mut i = (app.start / step_frames).floor() as u64;
+    loop {
+        let t = i as f64 * step_frames;
+        let dot = app.dot_of(t);
+        if dot >= app.dots() as i64 || t > app.len {
+            break;
+        }
+        if dot >= 0 {
+            let label = if by_sample {
+                format!("╷#{t:.0}")
+            } else {
+                format!("╷{}", clock(i as f64 * step, decimals, false))
+            };
+            put(buf, w.x + (dot / 2) as u16, y, &label, Style::new().fg(DIM));
+        }
+        i += 1;
+    }
+    if let Some((a, b)) = app.sel {
+        for cx in 0..w.width {
+            if selected(app, cx, a, b) {
+                buf[(w.x + cx, y)].set_bg(SELECTED);
+            }
+        }
+    }
+    for (frame, color) in marks(app) {
+        let dot = app.dot_of(frame);
+        if (0..app.dots() as i64).contains(&dot) {
+            buf[(w.x + (dot / 2) as u16, y)].set_char('▼').set_fg(color);
+        }
+    }
+}
+
+/// Seconds between labels, and the decimals needed to tell them apart.
+fn nice_step(min: f64) -> (f64, usize) {
+    for s in [
+        1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
+    ] {
+        if min > 0.5 && s >= min {
+            return (s, 0);
+        }
+    }
+    if min > 1800.0 {
+        return ((min / 3600.0).ceil() * 3600.0, 0);
+    }
+    for d in (1..=6).rev() {
+        for m in [1.0, 2.0, 5.0] {
+            let s = m / 10f64.powi(d);
+            if s >= min {
+                return (s, d as usize);
+            }
+        }
+    }
+    (1.0, 0)
+}
+
+/// Later ones are drawn over earlier ones.
+fn marks(app: &App) -> impl Iterator<Item = (f64, Color)> {
+    [
+        Some((app.cursor as f64, CURSOR)),
+        app.playhead.map(|p| (p, PLAYHEAD)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn selected(app: &App, cell: u16, a: u64, b: u64) -> bool {
+    let dot = cell as i64 * 2;
+    let (from, to) = (app.dot_of(a as f64), app.dot_of(b as f64));
+    dot + 1 >= from && dot < to.max(from + 1)
+}
+
+fn tracks(buf: &mut Buffer, app: &mut App) {
+    let view = app.wave;
+    let to_screen = |row: u16| {
+        let y = row.checked_sub(app.vscroll)?;
+        (y < view.height).then_some(view.y + y)
+    };
+    let mut hits = Vec::new();
+    for i in 0..app.lanes.len() {
+        let lane = &app.lanes[i];
+        let top = app.lane_row(i);
+        let track = &app.tracks[lane.track];
+        let color = WAVES[lane.track % WAVES.len()];
+        if lane.ch == 0 {
+            if let Some(y) = to_screen(top - 1) {
+                let style = Style::new().fg(color).add_modifier(Modifier::BOLD);
+                let info = info(track);
+                let room = (buf.area.width as usize).saturating_sub(info.chars().count() + 3);
+                let x = buf.set_stringn(0, y, &track.name, room, style).0;
+                put(buf, x + 2, y, &info, Style::new().fg(DIM));
+            }
+        }
+        if let Some(y) = to_screen(top + lane.height) {
+            let hot = app.hover == Some(i);
+            let style = Style::new().fg(if hot { CURSOR } else { FAINT });
+            put(buf, 0, y, &"─".repeat(buf.area.width as usize), style);
+            hits.push((Rect::new(0, y, buf.area.width, 1), Hit::Edge(i)));
+        }
+        let rows: Vec<(u16, u16)> = (0..lane.height)
+            .filter_map(|r| Some((r, to_screen(top + r)?)))
+            .collect();
+        if rows.is_empty() {
+            continue;
+        }
+        for &(r, y) in &rows {
+            hits.push((Rect::new(0, y, GUTTER, 1), Hit::Gutter(i)));
+            hits.push((Rect::new(view.x, y, view.width, 1), Hit::Wave(i)));
+            gutter(buf, app, i, r, y, &mut hits);
+        }
+        let color = if app.audible(i) {
+            color
+        } else {
+            Color::Indexed(240)
+        };
+        wave(buf, app, i, color, &rows);
+    }
+    app.hits.extend(hits);
+}
+
+fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<(Rect, Hit)>) {
+    let lane = &app.lanes[i];
+    let wav = &app.tracks[lane.track].wav;
+    let focused = app.focus == i;
+    if focused {
+        buf[(0, y)].set_char('▌').set_fg(CURSOR);
+    }
+    let frame = track_frame(app, lane.track, app.cursor);
+    let right = |buf: &mut Buffer, text: String, color| {
+        let x = (GUTTER - 1).saturating_sub(width(&text));
+        put(buf, x, y, &text, Style::new().fg(color));
+    };
+    match r {
+        0 => {
+            let name = match (wav.channels, lane.ch) {
+                (1, _) => "mono".to_string(),
+                (2, 0) => "L".to_string(),
+                (2, _) => "R".to_string(),
+                (_, c) => (c + 1).to_string(),
+            };
+            let style = Style::new().fg(if focused { Color::White } else { TEXT });
+            put(buf, 1, y, &name, style);
+            if let Some(raw) = wav.raw(frame, lane.ch) {
+                right(buf, raw.to_string(), CURSOR);
+            }
+        }
+        1 => {
+            for (x, label, on, bg, hit) in [
+                (1, " M ", lane.mute, Color::Indexed(167), Hit::Mute(i)),
+                (5, " S ", lane.solo, Color::Indexed(220), Hit::Solo(i)),
+            ] {
+                let style = if on {
+                    Style::new().fg(Color::Black).bg(bg)
+                } else {
+                    Style::new().fg(TEXT).bg(BUTTON)
+                };
+                put(buf, x, y, label, style);
+                hits.push((Rect::new(x, y, 3, 1), hit));
+            }
+            if frame < wav.frames {
+                let v = wav.sample(frame as i64, lane.ch).abs();
+                let db = if v > 0.0 {
+                    format!("{:.1} dB", 20.0 * v.log10())
+                } else {
+                    "-∞ dB".into()
+                };
+                right(buf, db, DIM);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The track's own frame at a position on the timeline.
+fn track_frame(app: &App, track: usize, frame: u64) -> u64 {
+    let rate = app.tracks[track].wav.rate as f64;
+    if rate == app.rate {
+        frame
+    } else {
+        (frame as f64 * rate / app.rate).round() as u64
+    }
+}
+
+/// Dots of a braille cell by row, for its left and right column.
+const DOT: [[u8; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]];
+
+struct Canvas {
+    w: usize,
+    h: usize,
+    cells: Vec<u8>,
+}
+
+impl Canvas {
+    fn vline(&mut self, x: usize, from: usize, to: usize) {
+        if x < self.w * 2 {
+            for y in from..=to.min(self.h * 4 - 1) {
+                self.cells[y / 4 * self.w + x / 2] |= DOT[x % 2][y % 4];
+            }
+        }
+    }
+}
+
+fn wave(buf: &mut Buffer, app: &App, i: usize, color: Color, rows: &[(u16, u16)]) {
+    let view = app.wave;
+    let lane = &app.lanes[i];
+    let track = &app.tracks[lane.track];
+    let wav = &track.wav;
+    let (w, h) = (view.width as usize, lane.height as usize);
+    let mut canvas = Canvas {
+        w,
+        h,
+        cells: vec![0; w * h],
+    };
+    let y_of = |v: f32| ((1.0 - v.clamp(-1.0, 1.0)) * 0.5 * (h * 4 - 1) as f32).round() as usize;
+    let first = app.first_dot();
+    let ratio = wav.rate as f64 / app.rate;
+    let per_dot = app.spp * ratio;
+    // (column, row, text) drawn over the wave
+    let mut labels: Vec<(i64, usize, String, Color)> = Vec::new();
+
+    if per_dot >= 1.0 {
+        let frame = |dot: i64| (dot as f64 * per_dot + 1e-6).floor() as u64;
+        let direct = per_dot < peaks::BASE as f64;
+        let origin = frame(first);
+        let mut samples = Vec::new();
+        if direct {
+            wav.for_each(origin..frame(first + 2 * w as i64) + 1, lane.ch, |v| {
+                samples.push(v)
+            });
+        }
+        let mut prev: Option<peaks::MinMax> = None;
+        for x in 0..2 * w {
+            let from = frame(first + x as i64);
+            let to = frame(first + x as i64 + 1).max(from + 1);
+            if from >= wav.frames {
+                break;
+            }
+            let p = if direct {
+                let to = ((to - origin) as usize).min(samples.len());
+                let s = &samples[(from - origin) as usize..to];
+                Some(s.iter().fold(peaks::EMPTY, |a, &v| peaks::join(a, (v, v))))
+            } else {
+                track.peaks.query(lane.ch, from, to)
+            };
+            if let Some((lo, hi)) = p {
+                // Reach over to the previous column so the line never breaks.
+                let (plo, phi) = prev.unwrap_or((lo, hi));
+                canvas.vline(x, y_of(hi.max(plo)), y_of(lo.min(phi)));
+            }
+            prev = p;
+        }
+    } else {
+        let x_of = |n: u64| app.dot_of(n as f64 / ratio);
+        let gap = 1.0 / per_dot;
+        let n0 = ((first as f64 * per_dot).floor() as u64).saturating_sub(1);
+        let n1 = (((first + 2 * w as i64) as f64 * per_dot).ceil() as u64 + 1).min(wav.frames);
+        for n in n0..n1 {
+            let (x, v) = (x_of(n), wav.sample(n as i64, lane.ch));
+            let y = y_of(v);
+            if n + 1 < n1 {
+                let (x2, v2) = (x_of(n + 1), wav.sample(n as i64 + 1, lane.ch));
+                let mut last = y;
+                for xi in x..=x2 {
+                    let t = (xi - x) as f32 / (x2 - x).max(1) as f32;
+                    let yi = y_of(v + (v2 - v) * t);
+                    if xi >= 0 {
+                        canvas.vline(xi as usize, last.min(yi), last.max(yi));
+                    }
+                    last = yi;
+                }
+            }
+            if gap >= 4.0 {
+                labels.push((x.div_euclid(2), y / 4, "●".into(), color));
+                let text = wav
+                    .raw(n, lane.ch)
+                    .map(|r| r.to_string())
+                    .unwrap_or_default();
+                if gap / 2.0 > width(&text) as f64 + 1.0 && h > 2 {
+                    // Beside the line rather than on it, where there is room.
+                    let row = if (v >= 0.0 && y / 4 > 0) || y / 4 + 1 >= h {
+                        y / 4 - 1
+                    } else {
+                        y / 4 + 1
+                    };
+                    let (cx, tw) = (x.div_euclid(2), width(&text) as i64);
+                    // Keep the value of a visible sample whole at the edges.
+                    let mut at = cx - tw / 2;
+                    if (0..w as i64).contains(&cx) {
+                        at = at.min(w as i64 - tw).max(0);
+                    }
+                    labels.push((at, row, text, TEXT));
+                }
+            }
+        }
+    }
+
+    let mut lines: Vec<(usize, Color)> = Vec::new();
+    for (frame, c) in marks(app) {
+        let dot = app.dot_of(frame);
+        if (0..2 * w as i64).contains(&dot) {
+            canvas.vline(dot as usize, 0, h * 4 - 1);
+            lines.push((dot as usize / 2, c));
+        }
+    }
+    for &(r, y) in rows {
+        for cx in 0..w {
+            let cell = &mut buf[(view.x + cx as u16, y)];
+            let bits = canvas.cells[r as usize * w + cx];
+            if bits != 0 {
+                cell.set_char(char::from_u32(0x2800 + bits as u32).unwrap())
+                    .set_fg(color);
+            }
+            if app.sel.is_some_and(|(a, b)| selected(app, cx as u16, a, b)) {
+                cell.set_bg(SELECTED);
+            }
+        }
+        for (x, row, text, c) in &labels {
+            if *row == r as usize {
+                for (k, ch) in text.chars().enumerate() {
+                    let cx = x + k as i64;
+                    if (0..w as i64).contains(&cx) {
+                        buf[(view.x + cx as u16, y)].set_char(ch).set_fg(*c);
+                    }
+                }
+            }
+        }
+        for &(cx, c) in &lines {
+            buf[(view.x + cx as u16, y)].set_fg(c);
+        }
+    }
+}
+
+fn scrollbar(buf: &mut Buffer, app: &mut App) {
+    let w = app.wave;
+    let y = w.y + w.height;
+    app.hits
+        .push((Rect::new(w.x, y, w.width, 1), Hit::Scrollbar));
+    let cell = |f: f64| (f / app.len * w.width as f64) as u16;
+    let from = cell(app.start).min(w.width - 1);
+    let to = cell(app.start + app.span()).clamp(from + 1, w.width);
+    for cx in 0..w.width {
+        let on = (from..to).contains(&cx);
+        buf[(w.x + cx, y)]
+            .set_char(if on { '━' } else { '─' })
+            .set_fg(if on { DIM } else { FAINT });
+    }
+    for (f, c) in marks(app) {
+        buf[(w.x + cell(f).min(w.width - 1), y)]
+            .set_char('┃')
+            .set_fg(c);
+    }
+    let secs = app.span().min(app.len) / app.rate;
+    let text = match secs {
+        s if s < 0.1 => format!("{:.2} ms", s * 1e3),
+        s if s < 60.0 => format!("{s:.2} s"),
+        s => clock(s, 0, false),
+    };
+    put(buf, 1, y, &format!("view {text}"), Style::new().fg(DIM));
+}
+
+fn status(buf: &mut Buffer, app: &App, area: Rect) {
+    let y = area.y;
+    buf.set_style(area, Style::new().fg(TEXT).bg(BUTTON));
+    if let Some(p) = &app.prompt {
+        let x = put(buf, 1, y, &format!("go to: {p}"), Style::new());
+        put(buf, x, y, "█", Style::new());
+        return;
+    }
+    let info = info(&app.tracks[app.lanes[app.focus].track]);
+    let ix = area.width.saturating_sub(width(&info) + 1);
+    let t = |f: u64| clock(f as f64 / app.rate, 4, false);
+    let left = if let Some(m) = app.message() {
+        m.to_string()
+    } else {
+        let mut s = format!("{} #{}", t(app.cursor), app.cursor);
+        if let Some((a, b)) = app.sel {
+            s += &format!(
+                "  sel {} – {} = {:.4} s",
+                t(a),
+                t(b),
+                (b - a) as f64 / app.rate
+            );
+        }
+        if app.visual {
+            s += "  SELECT";
+        }
+        let (done, all) = app.tracks.iter().fold((0, 0), |(d, a), t| {
+            let p = t.peaks.progress();
+            (d + p.0, a + p.1)
+        });
+        if done < all {
+            s += &format!("  reading {}%", done * 100 / all);
+        }
+        s
+    };
+    let end = put(buf, 1, y, &left, Style::new());
+    // The track titles show this as well, but they can scroll away.
+    if end + 2 <= ix {
+        put(buf, ix, y, &info, Style::new().fg(DIM));
+    }
+}
+
+/// Sample rate, bit rate and so on; of the original if it was converted.
+pub fn info(t: &Track) -> String {
+    let w = &t.wav;
+    let channels = match w.channels {
+        1 => "mono".to_string(),
+        2 => "stereo".to_string(),
+        n => format!("{n} ch"),
+    };
+    let khz = format!("{} kHz", w.rate as f64 / 1000.0);
+    let kbps = |b: u64| format!("{} kb/s", (b as f64 / 1000.0).round());
+    match &t.origin {
+        None => format!(
+            "{khz} · {} · {channels} · {}",
+            w.format.label(),
+            kbps(w.bitrate())
+        ),
+        Some(o) => {
+            let codec = o.codec.as_deref().unwrap_or("unknown codec");
+            let rate = o.bitrate.map_or("? kb/s".into(), kbps);
+            let about = if o.estimated { "~" } else { "" };
+            format!(
+                "{khz} · {codec} · {channels} · {about}{rate} · via {}",
+                o.tool
+            )
+        }
+    }
+}
+
+fn help(buf: &mut Buffer, area: Rect) {
+    const COLUMN: u16 = 60;
+    let rows = area.height.saturating_sub(2).max(1) as usize;
+    let fits = HELP.len() <= rows;
+    // Without room for everything, drop the blank lines and use two columns.
+    let lines: Vec<_> = HELP
+        .iter()
+        .filter(|l| fits || !(l.0.is_empty() && l.1.is_empty()))
+        .collect();
+    let columns = if fits {
+        1
+    } else {
+        lines
+            .len()
+            .div_ceil(rows)
+            .min((area.width / 40).max(1) as usize)
+    };
+    let per = lines.len().div_ceil(columns).min(rows);
+    let cw = COLUMN.min((area.width - 2) / columns as u16);
+    let (w, h) = (cw * columns as u16 + 2, per as u16 + 2);
+    let r = Rect::new((area.width - w) / 2, (area.height - h) / 2, w, h);
+    let bg = Style::new().fg(TEXT).bg(Color::Indexed(235));
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            buf[(x, y)].reset();
+            buf[(x, y)].set_style(bg);
+        }
+    }
+    for (i, (key, what)) in lines.into_iter().enumerate() {
+        let (c, row) = (i / per, i % per);
+        if c >= columns {
+            break;
+        }
+        let (x, y) = (r.x + 1 + c as u16 * cw, r.y + 1 + row as u16);
+        buf.set_stringn(x + 1, y, key, 14, bg.fg(CURSOR));
+        buf.set_stringn(x + 15, y, what, (cw - 15) as usize, bg);
+    }
+}

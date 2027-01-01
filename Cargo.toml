@@ -1,0 +1,22 @@
+[package]
+name = "yalp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+resolver = "3"
+description = "Fast, read-only multitrack audio player for the terminal"
+
+[dependencies]
+cpal = "0.16"
+libc = "0.2"
+memmap2 = "0.9"
+ratatui = "0.29"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# Unoptimised sample loops are unusably slow, even for trying things out.
+[profile.dev]
+opt-level = 1
