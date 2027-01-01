@@ -277,7 +277,7 @@ fn selection_takes_effect_while_playing() {
     let mut r = Rig::ramp();
     r.keys(" ");
     drag(&mut r, 40, 60);
-    assert_eq!(r.app.region, (0.0, 10000.0)); // not looping: play on
+    assert_eq!(r.app.region, (0.0, 10000.0)); // not repeating: play on
     r.keys("r");
     assert_eq!((r.app.region, r.app.playhead), (sel(&r), Some(sel(&r).0)));
     for (a, b) in [(10, 20), (70, 90)] {

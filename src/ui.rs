@@ -172,7 +172,7 @@ fn deck(buf: &mut Buffer, app: &mut App, area: Rect) {
         (" |◄ ", Action::ToStart, false),
         (play, Action::PlayPause, playing),
         (" ■ Stop ", Action::Stop, false),
-        (" Loop ", Action::Loop, app.looping),
+        (" Repeat ", Action::Repeat, app.repeat),
         (
             if app.follow { " Follow " } else { " Locked " },
             Action::Follow,

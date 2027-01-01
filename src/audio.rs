@@ -43,7 +43,7 @@ struct Clock {
     len: f64,
     since: f64,
     region: Region,
-    looping: bool,
+    repeat: bool,
     ended: bool,
 }
 
@@ -53,7 +53,7 @@ struct Shared {
     error: Mutex<Option<String>>,
     playing: AtomicBool,
     failed: AtomicBool,
-    looping: AtomicBool,
+    repeat: AtomicBool,
     gain: AtomicU32,
     audible: Vec<AtomicBool>,
     clipped: AtomicU64,
@@ -134,8 +134,8 @@ impl Engine {
         }
     }
 
-    pub fn set_loop(&self, on: bool) {
-        self.shared.looping.store(on, Relaxed);
+    pub fn set_repeat(&self, on: bool) {
+        self.shared.repeat.store(on, Relaxed);
     }
 
     pub fn set_gain(&self, gain: f32) {
@@ -173,7 +173,7 @@ impl Shared {
             error: Mutex::new(None),
             playing: AtomicBool::new(false),
             failed: AtomicBool::new(false),
-            looping: AtomicBool::new(false),
+            repeat: AtomicBool::new(false),
             gain: AtomicU32::new(1f32.to_bits()),
             audible: (0..lanes).map(|_| AtomicBool::new(true)).collect(),
             clipped: AtomicU64::new(0),
@@ -197,14 +197,14 @@ impl Clock {
             // The previous buffer is still being heard.
             let back = ((self.at - now).as_secs_f64() * rate).min(self.since);
             let p = self.frame - back;
-            if p < start && self.since > self.frame - start && self.looping {
+            if p < start && self.since > self.frame - start && self.repeat {
                 p + (end - start)
             } else {
                 p
             }
         };
         if p >= end {
-            if self.looping && !self.ended && end > start {
+            if self.repeat && !self.ended && end > start {
                 p = start + (p - start) % (end - start);
             } else {
                 p = end;
@@ -390,7 +390,7 @@ impl Mixer {
                 None => {}
             }
         }
-        let looping = self.shared.looping.load(Relaxed);
+        let repeat = self.shared.repeat.load(Relaxed);
         let gain = f32::from_bits(self.shared.gain.load(Relaxed));
         let frames = out.len() / 2;
         let mut mark = (0, self.pos, self.since);
@@ -422,7 +422,7 @@ impl Mixer {
             }
             let (start, end) = self.region;
             if self.pos >= end {
-                if looping && end > start {
+                if repeat && end > start {
                     self.pos = start + (self.pos - end) % (end - start);
                 } else {
                     self.active = false;
@@ -432,7 +432,7 @@ impl Mixer {
                 }
             }
             let mut level = self.master * gain;
-            if !looping {
+            if !repeat {
                 let left = ((end - self.pos) / self.step) as f32 * self.ramp;
                 level *= left.min(1.0);
             }
@@ -467,7 +467,7 @@ impl Mixer {
                 len,
                 since,
                 region: self.region,
-                looping,
+                repeat,
                 ended: self.ended,
             });
         }
@@ -613,10 +613,10 @@ mod tests {
     }
 
     #[test]
-    fn loops_without_a_gap() {
+    fn repeats_without_a_gap() {
         let s: Vec<i16> = (0..3000).map(|i| i as i16).collect();
         let mut m = mixer(vec![track(1, 48000, &s)], 48000, 48000);
-        m.shared.looping.store(true, Relaxed);
+        m.shared.repeat.store(true, Relaxed);
         play(&m, 1500.0, (1000.0, 2000.0));
         let out = render(&mut m, 4000);
         for i in 150..4000 {
@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_follows_latency_loops_and_end() {
+    fn clock_follows_latency_repeat_and_end() {
         let t = Instant::now();
         let ms = Duration::from_millis;
         let c = Clock {
@@ -670,7 +670,7 @@ mod tests {
             len: 100.0,
             since: 50.0,
             region: (980.0, 1050.0),
-            looping: true,
+            repeat: true,
             ended: false,
         };
         // 1000 frames/s, so a millisecond is a frame.
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(c.position(t + ms(70), 1000.0).0.round(), 1040.0); // before the wrap
         assert_eq!(c.position(t + ms(160), 1000.0).0.round(), 990.0); // after the next
         let e = Clock {
-            looping: false,
+            repeat: false,
             ended: true,
             len: 50.0,
             ..c

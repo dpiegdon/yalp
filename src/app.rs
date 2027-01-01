@@ -27,7 +27,7 @@ pub enum Action {
     PlayPause,
     PlayFromCursor,
     Stop,
-    Loop,
+    Repeat,
     Follow,
     Samples,
     ToStart,
@@ -78,7 +78,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Space", "play / pause (selection if any)"),
     ("Enter", "play from cursor / selection start"),
     ("x", "stop"),
-    ("r", "loop on/off"),
+    ("r", "repeat on/off"),
     (", .", "skip back / ahead, 1/10 of the view"),
     ("( )", "volume"),
     ("f", "follow playhead / locked view"),
@@ -144,7 +144,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char(' ') => PlayPause,
         KeyCode::Enter => PlayFromCursor,
         KeyCode::Char('x') => Stop,
-        KeyCode::Char('r') => Loop,
+        KeyCode::Char('r') => Repeat,
         KeyCode::Char('f') => Follow,
         KeyCode::Char('e') => Samples,
         KeyCode::Char('0' | '^') | KeyCode::Home => ToStart,
@@ -283,7 +283,7 @@ pub struct App {
     /// When a selection being made with keys should start to play.
     settle_at: Option<Instant>,
     pub playhead: Option<f64>,
-    pub looping: bool,
+    pub repeat: bool,
     pub follow: bool,
     pub volume: f32,
 
@@ -358,7 +358,7 @@ impl App {
             region_is_sel: false,
             settle_at: None,
             playhead: None,
-            looping: false,
+            repeat: false,
             follow: true,
             volume: 0.0,
             spectrum: Spectrum::new(tracks.clone(), rate as f64),
@@ -518,14 +518,14 @@ impl App {
         }
     }
 
-    /// Let a new selection take effect at once if playback is looping, or is
+    /// Let a new selection take effect at once if playback is repeating, or is
     /// of a selection already. Otherwise it only matters for the next start.
     fn selection_done(&mut self) {
         self.settle_at = None;
         let (Play::Playing, Some((a, b))) = (self.play, self.sel) else {
             return;
         };
-        if !(self.looping || self.region_is_sel) {
+        if !(self.repeat || self.region_is_sel) {
             return;
         }
         let region = (a as f64, b as f64);
@@ -557,7 +557,7 @@ impl App {
         self.recall_cursor();
         self.move_cursor((self.cursor as f64 + frames).round(), extend);
         self.show(self.cursor as f64);
-        // Not right away, or every step would restart a tiny loop.
+        // Not right away, or every step would restart a tiny selection.
         self.settle_at = self.sel.map(|_| Instant::now() + SETTLE);
     }
 
@@ -764,10 +764,10 @@ impl App {
             },
             Action::PlayFromCursor => self.start_playing(),
             Action::Stop => self.stop(),
-            Action::Loop => {
-                self.looping = !self.looping;
-                self.engine.set_loop(self.looping);
-                if self.looping {
+            Action::Repeat => {
+                self.repeat = !self.repeat;
+                self.engine.set_repeat(self.repeat);
+                if self.repeat {
                     self.selection_done();
                 }
             }
