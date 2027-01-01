@@ -19,12 +19,6 @@ pub const MAX_DOTS_PER_SAMPLE: f64 = 32.0;
 const CENTER_SECS: f64 = 10.0;
 pub const MIN_LANE: u16 = 2;
 const MESSAGE: Duration = Duration::from_secs(4);
-/// A terminal that takes longer than this to accept a frame scrolls roughly.
-const SLOW_FRAME: Duration = Duration::from_millis(25);
-/// So much waiting for slow frames, with few fast ones between, is a lag.
-const LAG: Duration = Duration::from_millis(500);
-/// A terminal that is this far behind several times in a row lags, too.
-const BEHIND: Duration = Duration::from_millis(60);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -124,7 +118,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("t T", "wave / spectrogram / both: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
     ("< >", "spectrogram darker / brighter"),
-    ("C", "spectrogram in 256 / 24-bit colours"),
+    ("C", "24-bit colours: unless rolling / always / never"),
     ("", ""),
     ("+ -", "zoom in / out"),
     ("z Z", "zoom to everything / to selection"),
@@ -263,6 +257,18 @@ pub enum Play {
     Paused(f64),
 }
 
+/// Colours of the spectrograms.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Colors {
+    /// 24-bit, but 256 while the view rolls: then nearly every cell changes in
+    /// every frame, which is a lot of work for the terminal.
+    Auto,
+    /// Always 24-bit.
+    Full,
+    /// Always 256.
+    Few,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum View {
     Wave,
@@ -328,13 +334,7 @@ pub struct App {
     pub log_axis: bool,
     /// Level in dB that is drawn in the brightest colour.
     pub brightest: f32,
-    pub full_color: bool,
-    /// Look out for a slow terminal. Off once the user chose.
-    pub auto_color: bool,
-    /// The terminal is too slow for moving pictures in 24-bit.
-    lagging: bool,
-    lag: Duration,
-    times_behind: u32,
+    pub colors: Colors,
     pub full_color_supported: bool,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
@@ -383,8 +383,8 @@ impl App {
             })
             .collect();
         let var = |n| std::env::var(n).unwrap_or_default();
-        let wish = var("YALP_COLORS");
-        let (full_color_supported, full_color) = crate::ui::color_support(&wish, &var("COLORTERM"));
+        let (full_color_supported, colors) =
+            crate::ui::color_support(&var("YALP_COLORS"), &var("COLORTERM"));
         App {
             engine: Engine::new(tracks.clone(), rate),
             rate: rate as f64,
@@ -414,11 +414,7 @@ impl App {
             spectrum: Spectrum::new(tracks.clone(), rate as f64),
             log_axis: true,
             brightest: -10.0,
-            full_color,
-            auto_color: wish != "24bit",
-            lagging: false,
-            lag: Duration::ZERO,
-            times_behind: 0,
+            colors,
             full_color_supported,
             reading: None,
             clipped: 0,
@@ -761,52 +757,21 @@ impl App {
         self.play == Play::Playing || self.drag == Some(Drag::Select)
     }
 
-    /// Whether to draw in 24-bit now. A slow terminal gets it for still
-    /// pictures only.
+    /// Whether the view scrolls along with the playhead, all the time.
+    fn rolling(&self) -> bool {
+        let span = self.span();
+        self.play == Play::Playing
+            && self.follow
+            && span <= CENTER_SECS * self.rate
+            && span < self.len
+    }
+
+    /// Whether to draw in 24-bit now.
     pub fn draw_full_color(&self) -> bool {
-        self.full_color && !(self.lagging && self.busy())
-    }
-
-    /// Whether it matters now if the terminal keeps up.
-    pub fn watch_terminal(&self) -> bool {
-        let spectrum = self.lanes.iter().any(|l| l.view != View::Wave);
-        self.auto_color && self.draw_full_color() && self.busy() && spectrum
-    }
-
-    /// Told after each frame how long the terminal took to accept it.
-    pub fn frame_sent(&mut self, took: Duration) {
-        if !self.watch_terminal() {
-            self.lag = Duration::ZERO;
-            self.times_behind = 0;
-            return;
-        }
-        if took > SLOW_FRAME {
-            // One long hiccup is not enough.
-            self.lag += took.min(LAG / 5);
-        } else {
-            self.lag = self.lag.saturating_sub(SLOW_FRAME * 2);
-        }
-        if self.lag >= LAG {
-            self.terminal_lags();
-        }
-    }
-
-    /// Told now and then how far the terminal is behind what it accepted.
-    pub fn terminal_behind(&mut self, by: Duration) {
-        self.times_behind = if by > BEHIND {
-            self.times_behind + 1
-        } else {
-            0
-        };
-        if self.times_behind >= 3 || by > BEHIND * 10 {
-            self.terminal_lags();
-        }
-    }
-
-    fn terminal_lags(&mut self) {
-        if self.watch_terminal() {
-            self.lagging = true;
-            self.say("slow terminal: 256 colours while moving (C: always 24-bit)");
+        match self.colors {
+            Colors::Auto => !self.rolling(),
+            Colors::Full => true,
+            Colors::Few => false,
         }
     }
 
@@ -1065,15 +1030,13 @@ impl App {
                 self.say("no 24-bit colour detected; if there is, set YALP_COLORS=24bit")
             }
             Action::Colors => {
-                // From what is on the screen now.
-                self.full_color = !self.draw_full_color();
-                self.auto_color = false;
-                self.lagging = false;
-                self.say(if self.full_color {
-                    "24-bit colours"
-                } else {
-                    "256 colours"
-                });
+                let (next, text) = match self.colors {
+                    Colors::Auto => (Colors::Full, "24-bit colours, always"),
+                    Colors::Full => (Colors::Few, "256 colours"),
+                    Colors::Few => (Colors::Auto, "24-bit colours, 256 while rolling"),
+                };
+                self.colors = next;
+                self.say(text);
             }
             Action::Help => self.help = true,
             Action::Quit => self.quit = true,

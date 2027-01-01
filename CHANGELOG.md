@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Spectrograms use 256 colours whenever the view rolls with the playhead, and
+  24-bit otherwise. This replaces the detection of slow terminals, which did
+  not work inside tmux
+- `C` steps through 24-bit unless rolling, always 24-bit, and 256 colours;
+  `YALP_COLORS=24bit` means always
+
 ## 0.5.0 - 2027-01-01
 
 ### Added

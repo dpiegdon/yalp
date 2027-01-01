@@ -1,8 +1,8 @@
 //! Drives the whole application, minus terminal and sound device.
 
 use crate::{app::*, peaks::Peaks, ui, wav::tests::wav_i16, Track};
-use ratatui::{backend::TestBackend, crossterm::event::*, style::Color, Terminal};
-use std::{sync::Arc, time::Duration};
+use ratatui::{backend::TestBackend, crossterm::event::*, Terminal};
+use std::sync::Arc;
 
 struct Rig {
     app: App,
@@ -561,62 +561,39 @@ fn heights_with_alt() {
 #[test]
 fn switch_colors() {
     let mut r = Rig::ramp();
-    (r.app.full_color_supported, r.app.full_color) = (true, true);
+    (r.app.full_color_supported, r.app.colors) = (true, Colors::Auto);
+    for next in [Colors::Full, Colors::Few, Colors::Auto] {
+        r.keys("C");
+        assert_eq!(r.app.colors, next);
+    }
+    (r.app.full_color_supported, r.app.colors) = (false, Colors::Few);
     r.keys("C");
-    assert!(!r.app.full_color);
-    r.keys("C");
-    assert!(r.app.full_color);
-    (r.app.full_color_supported, r.app.full_color) = (false, false);
-    r.keys("C");
-    assert!(!r.app.full_color && r.draw().contains("YALP_COLORS=24bit"));
+    assert_eq!(r.app.colors, Colors::Few);
+    assert!(r.draw().contains("YALP_COLORS=24bit"));
 }
 
 #[test]
-fn slow_terminal_gets_256_colors_while_moving() {
-    // Returns whether frames are still 24-bit after some that take so long.
-    let run = |r: &mut Rig, took: &[u64]| {
-        for ms in took.iter().cycle().take(60) {
-            r.app.frame_sent(Duration::from_millis(*ms));
-        }
-        r.app.draw_full_color()
-    };
-    let rig = |keys| {
-        let mut r = Rig::ramp();
-        r.app.full_color_supported = true;
-        (r.app.full_color, r.app.auto_color) = (true, true);
-        r.keys(keys);
-        r
-    };
-    assert!(run(&mut rig("t "), &[5]));
-    assert!(run(&mut rig("t "), &[60, 5, 5]), "hiccups");
-    assert!(run(&mut rig("t"), &[60]), "not moving");
-    assert!(run(&mut rig(" "), &[60]), "only waves");
-    let mut r = rig("t ");
-    assert!(!run(&mut r, &[60, 60, 5]));
-    assert!(r.draw().contains("slow terminal"));
-    let rgb = |r: &Rig| {
-        let cells = &r.term.backend().buffer().content;
-        cells
-            .iter()
-            .any(|c| matches!(c.bg, Color::Rgb(..)) && c.symbol() == "▀")
-    };
-    // The same if it accepts all at once, but is behind.
-    let mut b = rig("t ");
-    let ms = Duration::from_millis;
-    for by in [100, 100, 10, 100, 100] {
-        b.app.terminal_behind(ms(by));
-    }
-    assert!(b.app.draw_full_color());
-    b.app.terminal_behind(ms(100));
-    assert!(!b.app.draw_full_color());
-    // Paused: 24-bit again. Playing on: 256 at once.
+fn few_colors_while_rolling() {
+    // 30 s, of which more than 10 are shown.
+    let mut r = Rig::new(vec![track("a", 1, 1000, &[0; 30000])], 110, 24);
+    (r.app.full_color_supported, r.app.colors) = (true, Colors::Auto);
+    r.keys("t ");
+    assert!(r.app.draw_full_color(), "turning pages");
+    r.keys("++++");
+    assert!(!r.app.draw_full_color(), "rolling");
+    r.keys("f");
+    assert!(r.app.draw_full_color(), "locked view");
+    r.keys("f ");
+    assert!(r.app.draw_full_color(), "paused");
     r.keys(" ");
-    assert!(r.app.draw_full_color());
-    r.keys(" ");
-    assert!(!r.app.draw_full_color() && !rgb(&r));
-    // C while moving: 24-bit, and the user's choice stays.
+    assert!(!r.app.draw_full_color(), "rolling again");
     r.keys("C");
-    assert!(run(&mut r, &[60]));
+    assert!(r.app.draw_full_color(), "always");
+    // All of a short file is shown: nothing rolls.
+    let mut r = Rig::ramp();
+    r.app.colors = Colors::Auto;
+    r.keys("t ");
+    assert!(r.app.draw_full_color());
 }
 
 #[test]

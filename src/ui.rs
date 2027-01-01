@@ -1,7 +1,7 @@
 //! Drawing. Also records what is where, so that the mouse can find it.
 
 use crate::{
-    app::{Action, App, Hit, Play, View, HELP, MIN_LANE},
+    app::{Action, App, Colors, Hit, Play, View, HELP, MIN_LANE},
     peaks,
     spectrum::{self, Axis, Key},
     wav::Format,
@@ -60,14 +60,15 @@ fn heat(t: f32, full_color: bool) -> Color {
     Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
-/// Whether the terminal can do 24-bit colour, and whether to start with it,
-/// from the values of `YALP_COLORS` and `COLORTERM`.
-pub fn color_support(wish: &str, colorterm: &str) -> (bool, bool) {
+/// Whether the terminal can do 24-bit colour, and what to start with, from the
+/// values of `YALP_COLORS` and `COLORTERM`.
+pub fn color_support(wish: &str, colorterm: &str) -> (bool, Colors) {
     let known = matches!(colorterm, "truecolor" | "24bit");
     match wish {
-        "24bit" => (true, true),
-        "256" => (known, false),
-        _ => (known, known),
+        "24bit" => (true, Colors::Full),
+        "256" => (known, Colors::Few),
+        _ if known => (true, Colors::Auto),
+        _ => (false, Colors::Few),
     }
 }
 
@@ -946,10 +947,10 @@ mod tests {
 
     #[test]
     fn color_support_from_environment() {
-        assert_eq!(color_support("", "truecolor"), (true, true));
-        assert_eq!(color_support("", "yes"), (false, false));
-        assert_eq!(color_support("256", "24bit"), (true, false));
-        assert_eq!(color_support("24bit", ""), (true, true));
+        assert_eq!(color_support("", "truecolor"), (true, Colors::Auto));
+        assert_eq!(color_support("", "yes"), (false, Colors::Few));
+        assert_eq!(color_support("256", "24bit"), (true, Colors::Few));
+        assert_eq!(color_support("24bit", ""), (true, Colors::Full));
     }
 
     /// Brighter must always mean louder, with either number of colours.

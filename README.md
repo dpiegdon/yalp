@@ -25,7 +25,7 @@ as well.
 
 ## Colors
 
-Spectrograms use 24-bit color if `COLORTERM` announces it, and 256 colors while moving if the terminal is slow.
+Spectrograms use 24-bit color if `COLORTERM` announces it, but 256 colors while the view rolls with the playhead.
 `C` switches by hand; `YALP_COLORS=24bit` or `YALP_COLORS=256` sets what to start with.
 
 ## License
