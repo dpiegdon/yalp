@@ -765,7 +765,8 @@ fn xy_plot(buf: &mut Buffer, app: &App, i: usize, height: u16, rows: &[(u16, u16
                 put(buf, view.x + x as u16, y, name, Style::new().fg(TEXT));
             }
         }
-        if row == 0 && left > text.len() {
+        // In a corner that the trace rarely gets to.
+        if row == if app.xy_turned { height - 1 } else { 0 } {
             put(buf, view.x, y, &text, Style::new().fg(DIM));
         }
     }

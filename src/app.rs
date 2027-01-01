@@ -18,8 +18,9 @@ pub const MAX_DOTS_PER_SAMPLE: f64 = 32.0;
 /// fixed playhead. Further out it turns pages instead.
 const CENTER_SECS: f64 = 10.0;
 pub const MIN_LANE: u16 = 2;
-/// How much an x/y plot shows.
-const XY_SECS: f64 = 0.05;
+/// How many milliseconds an x/y plot can show, and does at first.
+const XY_MS: [u32; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000];
+const XY_START: usize = 5;
 const MESSAGE: Duration = Duration::from_secs(4);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -74,6 +75,8 @@ pub enum Action {
     View,
     ViewFile,
     Axis,
+    /// Show less or more time in x/y plots.
+    XyTime(i32),
     /// Brightness of spectrograms, in dB.
     Bright(f32),
     /// 256 or 24-bit colours in spectrograms.
@@ -120,6 +123,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("t T", "wave / spectrogram / both / x/y: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
     ("", "x/y: turn by 45°, mono is upright"),
+    ("Alt+, .", "x/y: show less / more time"),
     ("< >", "spectrogram darker / brighter, x/y smaller / larger"),
     ("C", "24-bit colours: unless rolling / always / never"),
     ("", ""),
@@ -164,6 +168,8 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Down if alt => Height(1),
         KeyCode::Up if alt => Height(-1),
         KeyCode::Char('=') if alt => HeightActive,
+        KeyCode::Char(',') if alt => XyTime(-1),
+        KeyCode::Char('.') if alt => XyTime(1),
         KeyCode::Char('h') if alt => Samplewise(-1, false),
         KeyCode::Char('l') if alt => Samplewise(1, false),
         KeyCode::Char('H') if alt => Samplewise(-1, true),
@@ -340,6 +346,8 @@ pub struct App {
     /// X/y plots: turned by 45 degrees, and enlarged by so many dB.
     pub xy_turned: bool,
     pub xy_gain: f32,
+    /// Index into `XY_MS`.
+    xy_time: usize,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
 
@@ -422,6 +430,7 @@ impl App {
             full_color_supported,
             xy_turned: false,
             xy_gain: 0.0,
+            xy_time: XY_START,
             reading: None,
             clipped: 0,
             clip_until: None,
@@ -1024,6 +1033,11 @@ impl App {
                 self.xy_gain = (self.xy_gain + d.signum() * 6.0).clamp(0.0, 60.0);
                 self.say(&format!("x/y enlarged by {:.0} dB", self.xy_gain));
             }
+            Action::XyTime(d) => {
+                let to = self.xy_time.saturating_add_signed(d as isize);
+                self.xy_time = to.min(XY_MS.len() - 1);
+                self.say(&format!("x/y shows {} ms", XY_MS[self.xy_time]));
+            }
             Action::Axis => {
                 self.log_axis = !self.log_axis;
                 self.say(if self.log_axis {
@@ -1078,7 +1092,7 @@ impl App {
     /// The part of the timeline to show in x/y plots: what was just played,
     /// else the selection, else what follows the cursor.
     pub fn xy_range(&self) -> (f64, f64) {
-        let window = XY_SECS * self.rate;
+        let window = XY_MS[self.xy_time] as f64 / 1000.0 * self.rate;
         match (self.playhead, self.sel) {
             (Some(p), _) if self.play == Play::Playing => (p - window, p),
             (_, Some((a, b))) => (a as f64, b as f64),

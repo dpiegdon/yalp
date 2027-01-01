@@ -622,6 +622,28 @@ fn xy_plot() {
     r.keys("a");
     let (up, down, _) = trace(&mut r);
     assert!(up.1 + 15 < up.2 && down.1 + 15 < down.2);
+    // Without one, Alt+, and Alt+. say how much.
+    r.keys("0");
+    let mut length = |key, times| {
+        for _ in 0..times {
+            r.key(KeyCode::Char(key), KeyModifiers::ALT);
+        }
+        let (a, b) = r.app.xy_range();
+        assert_eq!((a, r.app.cursor), (0.0, 0));
+        b / r.app.rate * 1000.0
+    };
+    assert_eq!(length('.', 0), 50.0);
+    assert_eq!(length('.', 1), 100.0);
+    assert_eq!(length(',', 2), 20.0);
+    assert_eq!(length(',', 20), 1.0);
+    assert_eq!(length('.', 20), 2000.0);
+    for (w, h) in [(110, 40), (60, 60)] {
+        r.term.backend_mut().resize(w, h);
+        for _ in 0..2 {
+            r.keys("yh");
+            assert!(r.draw().contains("2.0 s"));
+        }
+    }
     // Enlarged beyond the edges, at any size, and on either channel.
     r.keys(">>>>jy<y");
     for (w, h) in [(30, 7), (31, 12), (200, 20), (60, 90)] {
