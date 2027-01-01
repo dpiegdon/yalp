@@ -302,6 +302,8 @@ pub struct App {
 
     pub prompt: Option<String>,
     pub help: bool,
+    /// Text being searched for in the help, while searching.
+    pub help_search: Option<String>,
     message: Option<(String, Instant)>,
     pub dirty: bool,
     pub quit: bool,
@@ -367,6 +369,7 @@ impl App {
             hover: None,
             prompt: None,
             help: false,
+            help_search: None,
             message: None,
             dirty: true,
             quit: false,
@@ -700,7 +703,7 @@ impl App {
         if action == Some(Action::Quit) && k.modifiers.contains(KeyModifiers::CONTROL) {
             self.quit = true;
         } else if self.help {
-            self.help = false;
+            self.help_key(k.code);
         } else if let Some(mut text) = self.prompt.take() {
             match k.code {
                 KeyCode::Enter => match parse_time(&text, self.rate, self.cursor as f64) {
@@ -723,6 +726,20 @@ impl App {
             }
         } else if let Some(a) = action {
             self.act(a);
+        }
+    }
+
+    /// Any key closes the help, except while searching it.
+    fn help_key(&mut self, code: KeyCode) {
+        match (&mut self.help_search, code) {
+            (None, KeyCode::Char('/')) => self.help_search = Some(String::new()),
+            (None, _) => self.help = false,
+            (Some(_), KeyCode::Enter | KeyCode::Esc) => self.help_search = None,
+            (Some(text), KeyCode::Backspace) => {
+                text.pop();
+            }
+            (Some(text), KeyCode::Char(c)) => text.push(c),
+            _ => {}
         }
     }
 
@@ -974,7 +991,10 @@ impl App {
         }
         self.dirty = true;
         if self.help {
-            self.help = !matches!(m.kind, MouseEventKind::Down(_));
+            if let MouseEventKind::Down(_) = m.kind {
+                self.help = false;
+                self.help_search = None;
+            }
             return;
         }
         let ctrl = m.modifiers.contains(KeyModifiers::CONTROL);

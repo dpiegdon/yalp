@@ -113,7 +113,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     scrollbar(buf, app);
     status(buf, app, Rect::new(0, area.height - 1, area.width, 1));
     if app.help {
-        help(buf, area);
+        help(buf, area, app.help_search.as_deref());
     }
 }
 
@@ -850,7 +850,21 @@ pub fn info(t: &Track) -> String {
     }
 }
 
-fn help(buf: &mut Buffer, area: Rect) {
+/// Where `needle` occurs in `text`, in characters, ignoring case.
+fn find(text: &str, needle: &str) -> Vec<usize> {
+    let lower = |s: &str| -> Vec<char> {
+        let one = |c: char| c.to_lowercase().next().unwrap_or(c);
+        s.chars().map(one).collect()
+    };
+    let (text, needle) = (lower(text), lower(needle));
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let hits = text.windows(needle.len()).enumerate();
+    hits.filter(|(_, w)| *w == needle).map(|(i, _)| i).collect()
+}
+
+fn help(buf: &mut Buffer, area: Rect, search: Option<&str>) {
     const COLUMN: u16 = 60;
     let rows = area.height.saturating_sub(2).max(1) as usize;
     let fits = HELP.len() <= rows;
@@ -878,14 +892,39 @@ fn help(buf: &mut Buffer, area: Rect) {
             buf[(x, y)].set_style(bg);
         }
     }
-    for (i, (key, what)) in lines.into_iter().enumerate() {
+    let needle = search.unwrap_or("");
+    let found = |l: &(&str, &str)| !find(l.0, needle).is_empty() || !find(l.1, needle).is_empty();
+    let hits = lines.iter().filter(|l| found(l)).count();
+    let hint = match search {
+        None => "/ search   any other key closes".to_string(),
+        Some("") => "/█".to_string(),
+        Some(s) => format!("/{s}█  {hits} found"),
+    };
+    let room = (w - 2) as usize;
+    buf.set_stringn(r.x + 2, r.y + h - 1, hint, room, bg.fg(DIM));
+    // If not everything fits, make sure that what was found does.
+    let cut = lines.len() > per * columns && hits > 0;
+    let shown = lines.into_iter().filter(|l| !cut || found(l));
+    for (i, line) in shown.enumerate() {
+        let (key, what) = line;
         let (c, row) = (i / per, i % per);
         if c >= columns {
             break;
         }
         let (x, y) = (r.x + 1 + c as u16 * cw, r.y + 1 + row as u16);
-        buf.set_stringn(x + 1, y, key, 15, bg.fg(CURSOR));
-        buf.set_stringn(x + 17, y, what, (cw - 17) as usize, bg);
+        let dim = !needle.is_empty() && !found(line);
+        let fg = |c| bg.fg(if dim { DIM } else { c });
+        for (x, text, room, style) in [
+            (x + 1, key, 15, fg(CURSOR)),
+            (x + 17, what, cw - 17, fg(TEXT)),
+        ] {
+            buf.set_stringn(x, y, text, room as usize, style);
+            for at in find(text, needle) {
+                for cx in at..(at + needle.chars().count()).min(room as usize) {
+                    buf[(x + cx as u16, y)].set_style(Style::new().fg(Color::Black).bg(CURSOR));
+                }
+            }
+        }
     }
 }
 

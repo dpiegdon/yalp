@@ -451,6 +451,37 @@ fn mute_whole_file() {
     assert_eq!(muted(&r), [false; 4]);
 }
 
+#[test]
+fn help_search() {
+    use ratatui::style::Color;
+    let lit = |r: &Rig| {
+        let b = r.term.backend().buffer();
+        let on = b.content.iter().filter(|c| c.bg == Color::Indexed(228));
+        on.map(|c| c.symbol()).collect::<String>()
+    };
+    for (w, h) in [(110, 60), (80, 24), (60, 12)] {
+        let mut r = Rig::new(vec![track("a", 1, 8000, &[0; 4000])], w, h);
+        r.keys("?/ZOOM I");
+        assert_eq!(lit(&r), "zoom i", "{w}x{h}");
+        assert!(r.draw().contains("1 found"));
+        r.key(KeyCode::Backspace, NONE);
+        r.keys("q?"); // just text here
+        assert_eq!(
+            (r.app.help, r.app.quit, lit(&r).as_str()),
+            (true, false, "")
+        );
+        for end in [KeyCode::Enter, KeyCode::Esc] {
+            r.key(end, NONE);
+            assert!(r.app.help && r.app.help_search.is_none());
+            r.keys("/");
+            assert_eq!(r.app.help_search.as_deref(), Some(""));
+        }
+        r.key(KeyCode::Esc, NONE);
+        r.key(KeyCode::Esc, NONE);
+        assert!(!r.app.help);
+    }
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {
