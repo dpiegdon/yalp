@@ -74,6 +74,8 @@ pub enum Action {
     Axis,
     /// Brightness of spectrograms, in dB.
     Bright(f32),
+    /// 256 or 24-bit colours in spectrograms.
+    Colors,
     Help,
     Quit,
 }
@@ -113,6 +115,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("t T", "wave / spectrogram / both: channel / file"),
     ("y", "frequency axis: logarithmic / linear"),
     ("< >", "spectrogram darker / brighter"),
+    ("C", "spectrogram in 256 / 24-bit colours"),
     ("", ""),
     ("+ -", "zoom in / out"),
     ("z Z", "zoom to everything / to selection"),
@@ -206,6 +209,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('t') => View,
         KeyCode::Char('T') => ViewFile,
         KeyCode::Char('y') => Axis,
+        KeyCode::Char('C') => Colors,
         KeyCode::Char('<') => Bright(-5.0),
         KeyCode::Char('>') => Bright(5.0),
         KeyCode::Char('?') | KeyCode::F(1) => Help,
@@ -308,6 +312,8 @@ pub struct App {
     pub log_axis: bool,
     /// Level in dB that is drawn in the brightest colour.
     pub brightest: f32,
+    pub full_color: bool,
+    pub full_color_supported: bool,
     /// Frequency and level under the mouse.
     pub reading: Option<String>,
 
@@ -352,6 +358,9 @@ impl App {
                 })
             })
             .collect();
+        let var = |n| std::env::var(n).unwrap_or_default();
+        let (full_color_supported, full_color) =
+            crate::ui::color_support(&var("YALP_COLORS"), &var("COLORTERM"));
         App {
             engine: Engine::new(tracks.clone(), rate),
             rate: rate as f64,
@@ -381,6 +390,8 @@ impl App {
             spectrum: Spectrum::new(tracks.clone(), rate as f64),
             log_axis: true,
             brightest: -10.0,
+            full_color,
+            full_color_supported,
             reading: None,
             clipped: 0,
             clip_until: None,
@@ -954,6 +965,17 @@ impl App {
                     top - crate::ui::RANGE_DB
                 );
                 self.say(&text);
+            }
+            Action::Colors if !self.full_color_supported => {
+                self.say("no 24-bit colour detected; if there is, set YALP_COLORS=24bit")
+            }
+            Action::Colors => {
+                self.full_color = !self.full_color;
+                self.say(if self.full_color {
+                    "24-bit colours"
+                } else {
+                    "256 colours"
+                });
             }
             Action::Help => self.help = true,
             Action::Quit => self.quit = true,

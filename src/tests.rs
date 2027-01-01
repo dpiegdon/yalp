@@ -558,6 +558,19 @@ fn heights_with_alt() {
     assert_eq!((h(&r), r.app.focus), ([a - 1, b - 1], 0));
 }
 
+#[test]
+fn switch_colors() {
+    let mut r = Rig::ramp();
+    (r.app.full_color_supported, r.app.full_color) = (true, true);
+    r.keys("C");
+    assert!(!r.app.full_color);
+    r.keys("C");
+    assert!(r.app.full_color);
+    (r.app.full_color_supported, r.app.full_color) = (false, false);
+    r.keys("C");
+    assert!(!r.app.full_color && r.draw().contains("YALP_COLORS=24bit"));
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {

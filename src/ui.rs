@@ -13,7 +13,6 @@ use ratatui::{
     style::{Color, Modifier, Style},
     Frame,
 };
-use std::sync::OnceLock;
 
 const WAVES: [Color; 6] = [
     Color::Indexed(75),
@@ -61,16 +60,15 @@ fn heat(t: f32, full_color: bool) -> Color {
     Color::Rgb(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
 }
 
-fn full_color() -> bool {
-    static FULL: OnceLock<bool> = OnceLock::new();
-    *FULL.get_or_init(|| {
-        let var = |n| std::env::var(n).unwrap_or_default();
-        match var("YALP_COLORS").as_str() {
-            "24bit" => true,
-            "256" => false,
-            _ => matches!(var("COLORTERM").as_str(), "truecolor" | "24bit"),
-        }
-    })
+/// Whether the terminal can do 24-bit colour, and whether to start with it,
+/// from the values of `YALP_COLORS` and `COLORTERM`.
+pub fn color_support(wish: &str, colorterm: &str) -> (bool, bool) {
+    let known = matches!(colorterm, "truecolor" | "24bit");
+    match wish {
+        "24bit" => (true, true),
+        "256" => (known, false),
+        _ => (known, known),
+    }
 }
 
 /// Just wide enough for the buttons and the longest sample value.
@@ -686,7 +684,7 @@ fn spectrogram(
         .spectrum
         .columns(lane.track, lane.ch, first..first + view.width as i64);
     let end = wav.frames as f64 * app.rate / wav.rate as f64 / (app.spp * 2.0);
-    let full = full_color();
+    let full = app.full_color;
     let quiet = !app.audible(i);
     let mut bands = Vec::new();
     let mut bins = 0;
@@ -945,6 +943,14 @@ fn help(buf: &mut Buffer, area: Rect, search: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_support_from_environment() {
+        assert_eq!(color_support("", "truecolor"), (true, true));
+        assert_eq!(color_support("", "yes"), (false, false));
+        assert_eq!(color_support("256", "24bit"), (true, false));
+        assert_eq!(color_support("24bit", ""), (true, true));
+    }
 
     /// Brighter must always mean louder, with either number of colours.
     #[test]
