@@ -21,6 +21,8 @@ pub const MIN_LANE: u16 = 2;
 /// How many milliseconds an x/y plot can show, and does at first.
 const XY_MS: [u32; 11] = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000];
 const XY_START: usize = 5;
+/// Two clicks within this time are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const MESSAGE: Duration = Duration::from_secs(4);
 /// A selection made with keys counts as finished after this long without change.
 const SETTLE: Duration = Duration::from_millis(400);
@@ -140,6 +142,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("", ""),
     ("Mouse", "wheel: channels   Shift/Alt+wheel: time"),
     ("", "Ctrl+wheel: zoom   drag: select"),
+    ("", "double click: play from here"),
     ("", "right click: extend selection to here"),
     ("", "ruler click: play from here"),
     ("", "drag line below a channel: height"),
@@ -333,6 +336,7 @@ pub struct App {
     region_is_sel: bool,
     /// When a selection being made with keys should start to play.
     settle_at: Option<Instant>,
+    last_click: Option<(Instant, Position)>,
     pub playhead: Option<f64>,
     pub repeat: bool,
     pub follow: bool,
@@ -420,6 +424,7 @@ impl App {
             region: (0.0, len),
             region_is_sel: false,
             settle_at: None,
+            last_click: None,
             playhead: None,
             repeat: false,
             follow: true,
@@ -610,6 +615,22 @@ impl App {
     pub fn settle(&mut self, now: Instant) {
         if self.settle_at.is_some_and(|t| now >= t) {
             self.selection_done();
+        }
+        // However the selection went away. But a click may be the start of a
+        // new one, and a selection being made with keys can be empty.
+        if self.sel.is_none() && self.drag.is_none() && !self.visual {
+            self.release_region();
+        }
+    }
+
+    /// Playback is no longer confined to a selection. It is not interrupted.
+    fn release_region(&mut self) {
+        if self.region_is_sel {
+            self.region_is_sel = false;
+            self.region = (0.0, self.len);
+            if self.play == Play::Playing {
+                self.engine.set_region(self.region);
+            }
         }
     }
 
@@ -955,15 +976,8 @@ impl App {
                     self.cursor = a;
                     self.anchor = a;
                 }
-                // Playback is no longer confined to the selection either.
                 self.settle_at = None;
-                if self.region_is_sel {
-                    self.region_is_sel = false;
-                    self.region = (0.0, self.len);
-                    if self.play == Play::Playing {
-                        self.engine.set_region(self.region);
-                    }
-                }
+                self.release_region();
             }
             Action::Goto => self.prompt = Some(String::new()),
             Action::Zoom(f) => self.zoom(f, self.zoom_anchor()),
@@ -1218,7 +1232,10 @@ impl App {
                 }
             }
             MouseEventKind::Drag(_) => match self.drag {
-                Some(Drag::Select) => self.move_cursor(self.frame_at(m.column) as f64, true),
+                Some(Drag::Select) => {
+                    self.last_click = None;
+                    self.move_cursor(self.frame_at(m.column) as f64, true)
+                }
                 Some(Drag::Edge { lane, y, height }) => {
                     self.set_height(lane, height as i32 + m.row as i32 - y as i32)
                 }
@@ -1300,7 +1317,17 @@ impl App {
                     Some((a, b)) if near(a) || near(b) => self.extend_to(f),
                     _ => self.move_cursor(f as f64, false),
                 }
-                self.drag = Some(Drag::Select);
+                let now = Instant::now();
+                let double = self
+                    .last_click
+                    .take()
+                    .is_some_and(|(t, p)| p == self.mouse && now - t < DOUBLE_CLICK);
+                if double && !shift {
+                    self.start_playing();
+                } else {
+                    self.last_click = Some((now, self.mouse));
+                    self.drag = Some(Drag::Select);
+                }
             }
             Some(Hit::Volume) | None => {}
         }

@@ -302,6 +302,73 @@ fn selection_takes_effect_while_playing() {
 }
 
 #[test]
+fn losing_the_selection_ends_its_repetition() {
+    let whole = (0.0, 10000.0);
+    let click = |r: &mut Rig| r.click(X + 80, 5);
+    let step = |r: &mut Rig| r.keys("l");
+    let goto = |r: &mut Rig| r.goto("9");
+    for lose in [click as fn(&mut Rig), step, goto] {
+        for keys in [" ", "r "] {
+            let mut r = Rig::ramp();
+            drag(&mut r, 40, 60);
+            r.keys(keys);
+            r.app.settle(std::time::Instant::now());
+            let (a, b) = r.app.sel.unwrap();
+            assert_eq!(r.app.region, (a as f64, b as f64));
+            lose(&mut r);
+            r.app.settle(std::time::Instant::now());
+            assert_eq!((r.app.sel, r.app.region), (None, whole));
+            // And plays on from where it is.
+            let at = (r.app.play, r.app.playhead);
+            assert_eq!(at, (Play::Playing, Some(a as f64)));
+        }
+    }
+    // While the button is down it may still become a new selection, which
+    // then replaces the old one.
+    let mut r = Rig::ramp();
+    drag(&mut r, 40, 60);
+    r.keys(" ");
+    let old = r.app.region;
+    r.mouse(MouseEventKind::Down(MouseButton::Left), X + 70, 5, NONE);
+    r.app.settle(std::time::Instant::now());
+    assert_eq!((r.app.sel, r.app.region), (None, old));
+    r.mouse(MouseEventKind::Drag(LEFT), X + 90, 5, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), X + 90, 5, NONE);
+    let (a, b) = r.app.sel.unwrap();
+    assert_eq!(r.app.region, (a as f64, b as f64));
+}
+
+#[test]
+fn double_click_plays_from_there() {
+    let mut r = Rig::ramp();
+    r.click(X + 30, 5);
+    r.click(X + 50, 5);
+    assert_eq!(r.app.play, Play::Stopped, "two places");
+    r.click(X + 50, 5);
+    let at = Some(r.app.cursor as f64);
+    assert_eq!((r.app.play, r.app.playhead), (Play::Playing, at));
+    assert_eq!(r.app.region, (0.0, 10000.0));
+    // A third click is a new first one.
+    r.app.playhead = Some(9000.0);
+    r.click(X + 50, 5);
+    assert_eq!(r.app.playhead, Some(9000.0));
+    // Inside of a selection that is playing: lets go of it.
+    drag(&mut r, 40, 60);
+    r.keys("r\n");
+    r.click(X + 52, 5);
+    r.click(X + 52, 5);
+    let at = Some(r.app.cursor as f64);
+    assert_eq!((r.app.sel, r.app.playhead), (None, at));
+    assert_eq!(r.app.region, (0.0, 10000.0));
+    // Two slow clicks are not one.
+    r.keys("x");
+    r.click(X + 20, 5);
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    r.click(X + 20, 5);
+    assert_eq!(r.app.play, Play::Stopped);
+}
+
+#[test]
 fn escape_clears_selection_then_cursor() {
     let mut r = Rig::ramp();
     drag(&mut r, 40, 60);

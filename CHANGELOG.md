@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Double click plays from there
+
+### Fixed
+- Clearing a selection with a click or by moving the cursor lets playback go on
+  beyond it, as Escape does
+
 ## 1.1.0 - 2027-01-01
 
 ### Added
