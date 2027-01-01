@@ -32,8 +32,9 @@ impl Rig {
     }
     /// A 10 s stereo file at 1000 Hz, where sample n is n.
     fn ramp() -> Rig {
+        // Leaves exactly 100 columns for the wave.
         let s: Vec<i16> = (0..20000).map(|i| (i / 2) as i16).collect();
-        Rig::new(vec![track("ramp.wav", 2, 1000, &s)], 119, 24)
+        Rig::new(vec![track("ramp.wav", 2, 1000, &s)], 110, 24)
     }
     fn draw(&mut self) -> String {
         self.term.draw(|f| ui::draw(f, &mut self.app)).unwrap();
@@ -83,6 +84,8 @@ impl Rig {
 }
 
 const NONE: KeyModifiers = KeyModifiers::NONE;
+/// First column of the wave for 16-bit files.
+const X: u16 = 10;
 const LEFT: MouseButton = MouseButton::Left;
 
 #[test]
@@ -112,23 +115,23 @@ fn shows_file_info_and_exact_values() {
 fn click_drag_and_extend() {
     let mut r = Rig::ramp();
     // 100 columns for 10000 frames.
-    r.click(19 + 10, 5);
+    r.click(X + 10, 5);
     assert!((1000..1100).contains(&r.app.cursor), "{}", r.app.cursor);
     assert_eq!(r.app.sel, None);
-    r.mouse(MouseEventKind::Down(LEFT), 19 + 20, 5, NONE);
-    r.mouse(MouseEventKind::Drag(LEFT), 19 + 40, 6, NONE);
-    r.mouse(MouseEventKind::Up(LEFT), 19 + 40, 6, NONE);
+    r.mouse(MouseEventKind::Down(LEFT), X + 20, 5, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), X + 40, 6, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), X + 40, 6, NONE);
     let (a, b) = r.app.sel.unwrap();
     assert!((2000..2100).contains(&a) && (4000..4100).contains(&b));
     // Grab the left edge.
-    r.mouse(MouseEventKind::Down(LEFT), 19 + 20, 5, NONE);
-    r.mouse(MouseEventKind::Drag(LEFT), 19 + 30, 5, NONE);
-    r.mouse(MouseEventKind::Up(LEFT), 19 + 30, 5, NONE);
+    r.mouse(MouseEventKind::Down(LEFT), X + 20, 5, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), X + 30, 5, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), X + 30, 5, NONE);
     let (a2, b2) = r.app.sel.unwrap();
     assert!((3000..3100).contains(&a2) && b2 == b);
     // Right click extends the nearer end.
-    r.mouse(MouseEventKind::Down(MouseButton::Right), 19 + 60, 5, NONE);
-    r.mouse(MouseEventKind::Up(MouseButton::Right), 19 + 60, 5, NONE);
+    r.mouse(MouseEventKind::Down(MouseButton::Right), X + 60, 5, NONE);
+    r.mouse(MouseEventKind::Up(MouseButton::Right), X + 60, 5, NONE);
     assert_eq!(r.app.sel.unwrap().0, a2);
     assert!(r.app.sel.unwrap().1 >= 6000);
 }
@@ -162,7 +165,7 @@ fn zoom_keeps_the_place_under_the_pointer() {
     let at = |r: &Rig| r.app.start + (70.0 * 2.0 + 0.5) * r.app.spp;
     let before = at(&r);
     for _ in 0..10 {
-        r.mouse(MouseEventKind::ScrollUp, 19 + 70, 5, KeyModifiers::CONTROL);
+        r.mouse(MouseEventKind::ScrollUp, X + 70, 5, KeyModifiers::CONTROL);
     }
     assert!(r.app.spp < 10.0);
     assert!((at(&r) - before).abs() < 100.0, "{} {before}", at(&r));
@@ -257,6 +260,74 @@ fn survives_any_size_and_zoom() {
     }
     let mut one = Rig::new(vec![track("one", 1, 48000, &[5])], 80, 24);
     one.keys("+e-evlZz$");
+}
+
+/// Select columns `a..b` with the mouse.
+fn drag(r: &mut Rig, a: u16, b: u16) {
+    r.mouse(MouseEventKind::Down(LEFT), X + a, 5, NONE);
+    r.mouse(MouseEventKind::Drag(LEFT), X + b, 5, NONE);
+    r.mouse(MouseEventKind::Up(LEFT), X + b, 5, NONE);
+}
+
+#[test]
+fn selection_takes_effect_while_playing() {
+    let sel = |r: &Rig| r.app.sel.map(|(a, b)| (a as f64, b as f64)).unwrap();
+    let mut r = Rig::ramp();
+    r.keys(" ");
+    drag(&mut r, 40, 60);
+    assert_eq!(r.app.region, (0.0, 10000.0)); // not looping: play on
+    r.keys("r");
+    assert_eq!((r.app.region, r.app.playhead), (sel(&r), Some(sel(&r).0)));
+    for (a, b) in [(10, 20), (70, 90)] {
+        drag(&mut r, a, b);
+        assert_eq!((r.app.region, r.app.playhead), (sel(&r), Some(sel(&r).0)));
+    }
+    // Still inside after moving an end: no jump.
+    r.app.playhead = Some(8000.0);
+    r.keys("H");
+    assert_ne!(r.app.region, sel(&r));
+    r.app
+        .settle(std::time::Instant::now() + std::time::Duration::from_secs(1));
+    assert_eq!((r.app.region, r.app.playhead), (sel(&r), Some(8000.0)));
+    // Escape lets go of it, without interrupting playback.
+    r.key(KeyCode::Esc, NONE);
+    assert_eq!(r.app.sel, None);
+    assert_eq!(
+        (r.app.region, r.app.playhead),
+        ((0.0, 10000.0), Some(8000.0))
+    );
+    assert_eq!(r.app.play, Play::Playing);
+}
+
+#[test]
+fn escape_clears_selection_then_cursor() {
+    let mut r = Rig::ramp();
+    drag(&mut r, 40, 60);
+    let a = r.app.sel.unwrap().0;
+    r.key(KeyCode::Esc, NONE);
+    assert_eq!(
+        (r.app.sel, r.app.cursor, r.app.cursor_shown),
+        (None, a, true)
+    );
+    assert!(r.draw().contains('▼'));
+    r.key(KeyCode::Esc, NONE);
+    assert!(!r.app.cursor_shown);
+    let s = r.draw();
+    assert!(!s.contains('▼') && s.contains("no cursor"), "{s}");
+    // Playing starts at the beginning, and the cursor stays away.
+    r.keys(" ");
+    assert_eq!((r.app.playhead, r.app.cursor_shown), (Some(0.0), false));
+    r.keys("x");
+    // Moving it brings it back in view, as does a click.
+    r.keys("+++");
+    r.key(KeyCode::PageDown, NONE);
+    let start = r.app.start;
+    assert!(start > 0.0);
+    r.keys("l");
+    assert!(r.app.cursor_shown && r.app.cursor as f64 > start && r.app.start == start);
+    r.key(KeyCode::Esc, NONE);
+    r.click(X + 50, 5);
+    assert!(r.app.cursor_shown);
 }
 
 /// Every mouse-reachable action has to be reachable from the keyboard too.

@@ -19,6 +19,8 @@ pub const MAX_DOTS_PER_SAMPLE: f64 = 32.0;
 const CENTER_SECS: f64 = 10.0;
 pub const MIN_LANE: u16 = 2;
 const MESSAGE: Duration = Duration::from_secs(4);
+/// A selection made with keys counts as finished after this long without change.
+const SETTLE: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
@@ -80,7 +82,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("v", "select: moving the cursor extends"),
     ("Shift+move", "extend selection (H L B W)"),
     ("o", "move other end of selection"),
-    ("a / Esc", "select all / nothing"),
+    ("a", "select all"),
+    ("Esc", "clear selection, then cursor"),
     ("", ""),
     ("j k  ↓ ↑", "focus channel"),
     ("m s", "mute / solo channel"),
@@ -224,13 +227,17 @@ pub struct App {
     unzoomed: Option<(f64, f64)>,
 
     pub cursor: u64,
+    /// Cleared with Escape. The cursor is at 0 then.
+    pub cursor_shown: bool,
     anchor: u64,
     pub sel: Option<(u64, u64)>,
     pub visual: bool,
 
     pub play: Play,
-    region: (f64, f64),
+    pub region: (f64, f64),
     region_is_sel: bool,
+    /// When a selection being made with keys should start to play.
+    settle_at: Option<Instant>,
     pub playhead: Option<f64>,
     pub looping: bool,
     pub follow: bool,
@@ -287,12 +294,14 @@ impl App {
             fit: true,
             unzoomed: None,
             cursor: 0,
+            cursor_shown: true,
             anchor: 0,
             sel: None,
             visual: false,
             play: Play::Stopped,
             region: (0.0, len),
             region_is_sel: false,
+            settle_at: None,
             playhead: None,
             looping: false,
             follow: true,
@@ -376,7 +385,7 @@ impl App {
         let (a, b) = (self.start, self.start + self.span());
         match self.playhead {
             Some(p) if self.following() => p,
-            _ if (a..=b).contains(&(self.cursor as f64)) => self.cursor as f64,
+            _ if self.cursor_shown && (a..=b).contains(&(self.cursor as f64)) => self.cursor as f64,
             _ => (a + b) / 2.0,
         }
     }
@@ -430,6 +439,7 @@ impl App {
 
     fn move_cursor(&mut self, to: f64, extend: bool) {
         let to = to.clamp(0.0, self.len) as u64;
+        self.cursor_shown = true;
         if extend || self.visual {
             if self.sel.is_none() {
                 self.anchor = self.cursor;
@@ -447,18 +457,47 @@ impl App {
         }
     }
 
-    /// Let a changed selection take effect if a selection is what is playing.
+    /// Let a new selection take effect at once if playback is looping, or is
+    /// of a selection already. Otherwise it only matters for the next start.
     fn selection_done(&mut self) {
-        if let (Play::Playing, true, Some((a, b))) = (self.play, self.region_is_sel, self.sel) {
-            self.region = (a as f64, b as f64);
-            self.engine.set_region(self.region);
+        self.settle_at = None;
+        let (Play::Playing, Some((a, b))) = (self.play, self.sel) else {
+            return;
+        };
+        if !(self.looping || self.region_is_sel) {
+            return;
+        }
+        let region = (a as f64, b as f64);
+        self.region_is_sel = true;
+        if self.playhead.is_some_and(|p| p >= region.0 && p < region.1) {
+            self.region = region;
+            self.engine.set_region(region);
+        } else {
+            self.play_at(region.0, region);
+        }
+    }
+
+    pub fn settle(&mut self, now: Instant) {
+        if self.settle_at.is_some_and(|t| now >= t) {
+            self.selection_done();
+        }
+    }
+
+    /// A cleared cursor comes back where the user is looking.
+    fn recall_cursor(&mut self) {
+        if !self.cursor_shown {
+            self.cursor_shown = true;
+            self.cursor = self.start.ceil() as u64;
+            self.anchor = self.cursor;
         }
     }
 
     fn step_cursor(&mut self, frames: f64, extend: bool) {
+        self.recall_cursor();
         self.move_cursor((self.cursor as f64 + frames).round(), extend);
         self.show(self.cursor as f64);
-        self.selection_done();
+        // Not right away, or every step would restart a tiny loop.
+        self.settle_at = self.sel.map(|_| Instant::now() + SETTLE);
     }
 
     // ---- playback ----
@@ -521,6 +560,7 @@ impl App {
             self.stop();
             self.say(&e);
         }
+        self.settle(now);
         if self.play == Play::Playing {
             let (pos, ended) = self.engine.position();
             self.dirty = true;
@@ -645,6 +685,9 @@ impl App {
             Action::Loop => {
                 self.looping = !self.looping;
                 self.engine.set_loop(self.looping);
+                if self.looping {
+                    self.selection_done();
+                }
             }
             Action::Follow => {
                 self.follow = !self.follow;
@@ -687,6 +730,7 @@ impl App {
                 }
             }
             Action::Visual => {
+                self.recall_cursor();
                 self.visual = !self.visual;
                 if self.visual && self.sel.is_none() {
                     self.anchor = self.cursor;
@@ -700,15 +744,29 @@ impl App {
             }
             Action::SelectAll => {
                 self.anchor = 0;
+                self.cursor_shown = true;
                 self.cursor = self.len as u64;
                 self.sel = Some((0, self.cursor));
                 self.selection_done();
             }
             Action::Escape => {
+                if self.sel.is_none() && !self.visual {
+                    (self.cursor, self.anchor) = (0, 0);
+                    self.cursor_shown = false;
+                }
                 self.visual = false;
                 if let Some((a, _)) = self.sel.take() {
                     self.cursor = a;
                     self.anchor = a;
+                }
+                // Playback is no longer confined to the selection either.
+                self.settle_at = None;
+                if self.region_is_sel {
+                    self.region_is_sel = false;
+                    self.region = (0.0, self.len);
+                    if self.play == Play::Playing {
+                        self.engine.set_region(self.region);
+                    }
                 }
             }
             Action::Goto => self.prompt = Some(String::new()),
@@ -763,13 +821,16 @@ impl App {
             (self.start, self.spp) = (start, spp);
             self.fit = false;
             self.clamp_view();
-            self.show(self.cursor as f64);
+            if self.cursor_shown {
+                self.show(self.cursor as f64);
+            }
         } else {
             self.unzoomed = Some((self.start, self.spp));
             self.fit = false;
             let at = match self.playhead {
                 Some(p) if self.following() => p,
-                _ => self.cursor as f64,
+                _ if self.cursor_shown => self.cursor as f64,
+                _ => self.start + self.span() / 2.0,
             };
             self.spp = 1.0 / MAX_DOTS_PER_SAMPLE;
             self.start = at - self.span() / 2.0;

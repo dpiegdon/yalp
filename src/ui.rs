@@ -2,7 +2,9 @@
 
 use crate::{
     app::{Action, App, Hit, Play, HELP, MIN_LANE},
-    peaks, Track,
+    peaks,
+    wav::Format,
+    Track,
 };
 use ratatui::{
     buffer::Buffer,
@@ -11,7 +13,6 @@ use ratatui::{
     Frame,
 };
 
-const GUTTER: u16 = 19;
 const WAVES: [Color; 6] = [
     Color::Indexed(75),
     Color::Indexed(114),
@@ -28,11 +29,23 @@ const CURSOR: Color = Color::Indexed(228);
 const PLAYHEAD: Color = Color::Indexed(203);
 const BUTTON: Color = Color::Indexed(236);
 
+/// Just wide enough for the buttons and the longest sample value.
+fn gutter_width(app: &App) -> u16 {
+    let value = |t: &Track| match t.wav.format {
+        Format::U8 | Format::I16 | Format::I24 => 8,
+        Format::F32 | Format::F64 => 9,
+        Format::I32 => 11,
+    };
+    // Plus the focus mark and a space.
+    app.tracks.iter().map(value).max().unwrap_or(0) + 2
+}
+
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     let buf = f.buffer_mut();
     app.hits.clear();
-    if area.width < GUTTER + 10 || area.height < 7 {
+    let gutter = gutter_width(app);
+    if area.width < gutter + 10 || area.height < 7 {
         buf.set_stringn(
             0,
             0,
@@ -42,7 +55,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         );
         return;
     }
-    app.wave = Rect::new(GUTTER, 2, area.width - GUTTER, area.height - 4);
+    app.wave = Rect::new(gutter, 2, area.width - gutter, area.height - 4);
     if app.auto_height {
         auto_heights(app);
     }
@@ -240,7 +253,7 @@ fn nice_step(min: f64) -> (f64, usize) {
 /// Later ones are drawn over earlier ones.
 fn marks(app: &App) -> impl Iterator<Item = (f64, Color)> {
     [
-        Some((app.cursor as f64, CURSOR)),
+        app.cursor_shown.then_some((app.cursor as f64, CURSOR)),
         app.playhead.map(|p| (p, PLAYHEAD)),
     ]
     .into_iter()
@@ -287,7 +300,7 @@ fn tracks(buf: &mut Buffer, app: &mut App) {
             continue;
         }
         for &(r, y) in &rows {
-            hits.push((Rect::new(0, y, GUTTER, 1), Hit::Gutter(i)));
+            hits.push((Rect::new(0, y, view.x, 1), Hit::Gutter(i)));
             hits.push((Rect::new(view.x, y, view.width, 1), Hit::Wave(i)));
             gutter(buf, app, i, r, y, &mut hits);
         }
@@ -310,9 +323,13 @@ fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<
     }
     let frame = track_frame(app, lane.track, app.cursor);
     let right = |buf: &mut Buffer, text: String, color| {
-        let x = (GUTTER - 1).saturating_sub(width(&text));
+        let x = (app.wave.x - 1).saturating_sub(width(&text));
         put(buf, x, y, &text, Style::new().fg(color));
     };
+    let raw = wav
+        .raw(frame, lane.ch)
+        .filter(|_| app.cursor_shown)
+        .map(|r| r.to_string());
     match r {
         0 => {
             let name = match (wav.channels, lane.ch) {
@@ -323,8 +340,11 @@ fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<
             };
             let style = Style::new().fg(if focused { Color::White } else { TEXT });
             put(buf, 1, y, &name, style);
-            if let Some(raw) = wav.raw(frame, lane.ch) {
-                right(buf, raw.to_string(), CURSOR);
+            // No row of its own for the value: squeeze it in here, if it fits.
+            if let (true, Some(raw)) = (lane.height < 3, raw) {
+                if width(&name) + width(&raw) + 3 <= app.wave.x {
+                    right(buf, raw, CURSOR);
+                }
             }
         }
         1 => {
@@ -340,15 +360,20 @@ fn gutter(buf: &mut Buffer, app: &App, i: usize, r: u16, y: u16, hits: &mut Vec<
                 put(buf, x, y, label, style);
                 hits.push((Rect::new(x, y, 3, 1), hit));
             }
-            if frame < wav.frames {
-                let v = wav.sample(frame as i64, lane.ch).abs();
-                let db = if v > 0.0 {
-                    format!("{:.1} dB", 20.0 * v.log10())
-                } else {
-                    "-∞ dB".into()
-                };
-                right(buf, db, DIM);
+        }
+        2 => {
+            if let Some(raw) = raw {
+                right(buf, raw, CURSOR);
             }
+        }
+        3 if raw.is_some() => {
+            let v = wav.sample(frame as i64, lane.ch).abs();
+            let db = if v > 0.0 {
+                format!("{:.1}dB", 20.0 * v.log10())
+            } else {
+                "-∞dB".into()
+            };
+            right(buf, db, DIM);
         }
         _ => {}
     }
@@ -538,7 +563,7 @@ fn scrollbar(buf: &mut Buffer, app: &mut App) {
         s if s < 60.0 => format!("{s:.2} s"),
         s => clock(s, 0, false),
     };
-    put(buf, 1, y, &format!("view {text}"), Style::new().fg(DIM));
+    put(buf, 1, y, &text, Style::new().fg(DIM));
 }
 
 fn status(buf: &mut Buffer, app: &App, area: Rect) {
@@ -555,7 +580,11 @@ fn status(buf: &mut Buffer, app: &App, area: Rect) {
     let left = if let Some(m) = app.message() {
         m.to_string()
     } else {
-        let mut s = format!("{} #{}", t(app.cursor), app.cursor);
+        let mut s = if app.cursor_shown {
+            format!("{} #{}", t(app.cursor), app.cursor)
+        } else {
+            "no cursor".to_string()
+        };
         if let Some((a, b)) = app.sel {
             s += &format!(
                 "  sel {} – {} = {:.4} s",
