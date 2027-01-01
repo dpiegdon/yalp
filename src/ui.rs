@@ -123,8 +123,22 @@ fn auto_heights(app: &mut App) {
     let taken = app.tracks.len() + app.lanes.len();
     let mut room = (app.wave.height as usize).saturating_sub(taken);
     let weight = |v: View| if v == View::Wave { 1 } else { 2 };
-    let mut weights: usize = app.lanes.iter().map(|l| weight(l.view)).sum();
-    for l in &mut app.lanes {
+    let audible: Vec<bool> = (0..app.lanes.len()).map(|i| app.audible(i)).collect();
+    // With everything silenced there is nothing to make room for.
+    let shrink = app.shrink_silent && audible.contains(&true);
+    let mut weights = 0;
+    for (l, audible) in app.lanes.iter().zip(&audible) {
+        if shrink && !audible {
+            room = room.saturating_sub(MIN_LANE as usize);
+        } else {
+            weights += weight(l.view);
+        }
+    }
+    for (l, audible) in app.lanes.iter_mut().zip(audible) {
+        if shrink && !audible {
+            l.height = MIN_LANE;
+            continue;
+        }
         // A share of what is left, rounded up, leaves no rows over.
         let share = (room * weight(l.view)).div_ceil(weights);
         room -= share;

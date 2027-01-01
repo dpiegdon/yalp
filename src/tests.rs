@@ -482,6 +482,29 @@ fn help_search() {
     }
 }
 
+#[test]
+fn silenced_channels_shrink() {
+    let t = |n| track(n, 2, 8000, &[0; 4000]);
+    let mut r = Rig::new(vec![t("a"), t("b")], 80, 40);
+    let heights = |r: &Rig| r.app.lanes.iter().map(|l| l.height).collect::<Vec<_>>();
+    let equal = heights(&r);
+    r.keys("M"); // plain automatic heights do not care
+    assert_eq!(heights(&r), equal);
+    r.key(KeyCode::Char('='), KeyModifiers::ALT);
+    let h = heights(&r);
+    assert_eq!(h[..2], [MIN_LANE; 2]);
+    assert!(h[2] > equal[2] && h[2].abs_diff(h[3]) <= 1);
+    assert_eq!(h.iter().sum::<u16>(), equal.iter().sum::<u16>());
+    // It follows what can be heard.
+    r.keys("us");
+    let h = heights(&r);
+    assert!(h[0] > 20 && h[1..] == [MIN_LANE; 3]);
+    r.keys("sMjjM"); // everything muted
+    assert_eq!(heights(&r), equal);
+    r.keys("M=");
+    assert_eq!(heights(&r), equal);
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {

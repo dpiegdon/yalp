@@ -61,6 +61,8 @@ pub enum Action {
     Height(i32),
     HeightAll(i32),
     HeightAuto,
+    /// Automatic, but with channels that cannot be heard as small as possible.
+    HeightActive,
     Volume(f32),
     /// Next view for the focused lane, or for all.
     View,
@@ -100,6 +102,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("u", "clear all mutes and solos"),
     ("[ ]  { }", "channel height: this / all"),
     ("=", "automatic channel heights"),
+    ("Alt+=", "same, but silenced channels small"),
     ("", ""),
     ("t T", "wave / spectrogram / both: this / all"),
     ("y", "frequency axis: logarithmic / linear"),
@@ -129,6 +132,7 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('e') if ctrl => ScrollLanes(1),
         KeyCode::Char('y') if ctrl => ScrollLanes(-1),
         KeyCode::Char(_) if ctrl => return None,
+        KeyCode::Char('=') if alt => HeightActive,
         KeyCode::Char('h') if alt => Samplewise(-1, false),
         KeyCode::Char('l') if alt => Samplewise(1, false),
         KeyCode::Char('H') if alt => Samplewise(-1, true),
@@ -257,6 +261,7 @@ pub struct App {
     pub lanes: Vec<Lane>,
     pub focus: usize,
     pub auto_height: bool,
+    pub shrink_silent: bool,
 
     /// First visible timeline frame, and timeline frames per dot.
     pub start: f64,
@@ -337,6 +342,7 @@ impl App {
             lanes,
             focus: 0,
             auto_height: true,
+            shrink_silent: false,
             start: 0.0,
             spp: 1.0,
             vscroll: 0,
@@ -890,7 +896,10 @@ impl App {
                 }
                 self.show_focus();
             }
-            Action::HeightAuto => self.auto_height = true,
+            Action::HeightAuto | Action::HeightActive => {
+                self.auto_height = true;
+                self.shrink_silent = a == Action::HeightActive;
+            }
             Action::Volume(d) => {
                 self.volume = (self.volume + d).clamp(-40.0, 20.0);
                 self.engine.set_gain(10f32.powf(self.volume / 20.0));
