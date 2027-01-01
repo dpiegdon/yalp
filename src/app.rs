@@ -38,7 +38,8 @@ pub enum Action {
     Tenths(i32, bool),
     /// Move the cursor by single samples.
     Samplewise(i32, bool),
-    Skip(f64),
+    /// Move the playhead, or the cursor if not playing, by tenths of the view.
+    Skip(i32),
     CursorToPlayhead,
     Visual,
     SwapEnds,
@@ -68,7 +69,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Enter", "play from cursor / selection start"),
     ("x", "stop"),
     ("r", "loop on/off"),
-    (", .", "skip 5 s back / ahead while playing"),
+    (", .", "skip back / ahead, 1/10 of the view"),
     ("( )", "volume"),
     ("f", "follow playhead / locked view"),
     ("", ""),
@@ -141,8 +142,8 @@ pub fn key_action(k: &KeyEvent) -> Option<Action> {
         KeyCode::Char('w') => Tenths(1, false),
         KeyCode::Char('B') => Tenths(-1, true),
         KeyCode::Char('W') => Tenths(1, true),
-        KeyCode::Char(',') => Skip(-5.0),
-        KeyCode::Char('.') => Skip(5.0),
+        KeyCode::Char(',') => Skip(-1),
+        KeyCode::Char('.') => Skip(1),
         KeyCode::Char('c') => CursorToPlayhead,
         KeyCode::Char('v') => Visual,
         KeyCode::Char('o') => SwapEnds,
@@ -713,12 +714,13 @@ impl App {
                 self.step_cursor(n as f64 * d, ext);
             }
             Action::Samplewise(n, ext) => self.step_cursor(n as f64, ext),
-            Action::Skip(secs) => {
+            Action::Skip(n) => {
+                let d = n as f64 * (self.span() / 10.0).max(1.0);
                 if let (Play::Playing, Some(p)) = (self.play, self.playhead) {
                     let (a, b) = self.region;
-                    self.play_at((p + secs * self.rate).clamp(a, b), self.region);
+                    self.play_at((p + d).clamp(a, b), self.region);
                 } else {
-                    self.step_cursor(secs * self.rate, false);
+                    self.step_cursor(d, false);
                 }
             }
             Action::CursorToPlayhead => {

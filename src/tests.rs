@@ -330,6 +330,19 @@ fn escape_clears_selection_then_cursor() {
     assert!(r.app.cursor_shown);
 }
 
+#[test]
+fn skip_depends_on_zoom() {
+    let mut r = Rig::ramp();
+    r.keys(" .");
+    assert_eq!(r.app.playhead, Some(1000.0)); // a tenth of 10 s
+    r.keys("++.");
+    assert_eq!(r.app.playhead, Some(1250.0));
+    r.keys(",,,,,,,");
+    assert_eq!(r.app.playhead, Some(0.0));
+    r.keys("x.");
+    assert_eq!((r.app.cursor, r.app.playhead), (250, None));
+}
+
 /// Every mouse-reachable action has to be reachable from the keyboard too.
 #[test]
 fn buttons_have_keys() {
