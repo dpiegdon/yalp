@@ -61,7 +61,7 @@ fn heat(t: f32, full_color: bool) -> Color {
 }
 
 /// Whether the terminal can do 24-bit colour, and what to start with, from the
-/// values of `YALP_COLORS` and `COLORTERM`.
+/// values of `--colors` and `COLORTERM`.
 pub fn color_support(wish: &str, colorterm: &str) -> (bool, Colors) {
     let known = matches!(colorterm, "truecolor" | "24bit");
     match wish {

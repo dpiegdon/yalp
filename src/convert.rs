@@ -36,7 +36,7 @@ struct Probe {
     channels: u16,
 }
 
-const TOOLS: [&str; 5] = ["ffmpeg", "mpv", "mplayer", "vlc", "sox"];
+pub const TOOLS: [&str; 5] = ["ffmpeg", "mpv", "mplayer", "vlc", "sox"];
 
 /// A converter that has written nothing for this long is not going to. vlc for
 /// one may hang on files it cannot read.
@@ -70,9 +70,10 @@ extern "C" fn on_signal(signal: libc::c_int) {
 
 pub type Opened = (Wav, Option<Origin>);
 
-/// Open all files, converting several at a time. The result is in the same
-/// order; if any fails, the others are stopped and the messages returned.
-pub fn open_all(paths: &[PathBuf]) -> Result<Vec<Opened>, Vec<String>> {
+/// Open all files, converting several at a time, with the tool `only` if one is
+/// given. The result is in the same order; if any fails, the others are stopped
+/// and the messages returned.
+pub fn open_all(paths: &[PathBuf], only: Option<&str>) -> Result<Vec<Opened>, Vec<String>> {
     // A handler (rather than the default action) so the temporary directories
     // are removed when the user gives up with Ctrl-C or Ctrl-\.
     let handler = on_signal as *const () as libc::sighandler_t;
@@ -96,7 +97,7 @@ pub fn open_all(paths: &[PathBuf]) -> Result<Vec<Opened>, Vec<String>> {
                 if i >= paths.len() || ABORT.load(Relaxed) {
                     return;
                 }
-                let result = open(&paths[i], parts, &progress[i]);
+                let result = open(&paths[i], only, parts, &progress[i]);
                 progress[i].lock().unwrap().clear();
                 let _ = tx.send((i, result));
             });
@@ -161,12 +162,17 @@ fn is_riff(path: &Path) -> bool {
 }
 
 /// Open a WAV directly, or convert whatever it is first.
-fn open(path: &Path, parts: usize, progress: &Mutex<String>) -> Result<Opened, String> {
+fn open(
+    path: &Path,
+    only: Option<&str>,
+    parts: usize,
+    progress: &Mutex<String>,
+) -> Result<Opened, String> {
     match Wav::open(path) {
         Ok(w) if w.frames == 0 => Err("contains no audio".into()),
         Ok(w) => Ok((w, None)),
         Err(WavError::Io(e)) => Err(e.to_string()),
-        Err(WavError::Unsupported(why)) => convert(path, parts, progress)
+        Err(WavError::Unsupported(why)) => convert(path, only, parts, progress)
             .map(|(w, o)| (w, Some(o)))
             .map_err(|e| match e.as_str() {
                 ABORTED => e,
@@ -175,16 +181,23 @@ fn open(path: &Path, parts: usize, progress: &Mutex<String>) -> Result<Opened, S
     }
 }
 
-fn convert(path: &Path, parts: usize, progress: &Mutex<String>) -> Result<(Wav, Origin), String> {
+fn convert(
+    path: &Path,
+    only: Option<&str>,
+    parts: usize,
+    progress: &Mutex<String>,
+) -> Result<(Wav, Origin), String> {
     // Absolute, so that no file name can be mistaken for an option.
     let input = fs::canonicalize(path).map_err(|e| e.to_string())?;
-    let only = std::env::var("YALP_CONVERTER").ok();
     let tools: Vec<_> = TOOLS
         .into_iter()
-        .filter(|t| only.as_deref().is_none_or(|o| o == *t) && installed(t))
+        .filter(|t| only.is_none_or(|o| o == *t) && installed(t))
         .collect();
     if tools.is_empty() {
-        return Err(format!("none of these is installed: {}", TOOLS.join(", ")));
+        return Err(match only {
+            Some(tool) => format!("{tool} is not installed"),
+            None => format!("none of these is installed: {}", TOOLS.join(", ")),
+        });
     }
 
     let probe = ffprobe(&input);
@@ -751,14 +764,14 @@ mod tests {
         for (i, p) in paths.iter().enumerate() {
             fs::write(p, wav_bytes(1, 16, 1, 8000, &vec![0; 2 * (i + 1)])).unwrap();
         }
-        let frames: Vec<u64> = open_all(&paths)
+        let frames: Vec<u64> = open_all(&paths, None)
             .unwrap()
             .iter()
             .map(|o| o.0.frames)
             .collect();
         assert_eq!(frames, (1..=30).collect::<Vec<_>>());
         fs::remove_file(&paths[7]).unwrap();
-        let errors = open_all(&paths).err().unwrap();
+        let errors = open_all(&paths, None).err().unwrap();
         assert!(
             errors.len() == 1 && errors[0].contains("7.wav: No such file"),
             "{errors:?}"

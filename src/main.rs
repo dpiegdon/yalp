@@ -38,21 +38,20 @@ use wav::Wav;
 const USAGE: &str = "\
 yalp: fast, read-only multitrack audio player for the terminal
 
-usage: yalp [-n] FILE...
+usage: yalp [OPTION]... FILE...
 
 Several files open as stacked tracks. WAV is read directly; anything else is
 converted to a temporary WAV with the first of ffmpeg, mpv, mplayer, vlc or sox
 that works. Press ? inside for the keys.
 
-  -n, --noautoplay  do not start to play at once
-  -h, --help        show this
-  -V, --version     show the version
+  -n, --noautoplay      do not start to play at once
+      --colors WHICH    24bit or 256, for spectrograms (default: as COLORTERM
+                        says, but 256 while the view rolls with the playhead)
+      --converter TOOL  use only this one of the above
+  -h, --help            show this
+  -V, --version         show the version
 
-environment:
-  YALP_COLORS     24bit or 256, for spectrograms (default: as COLORTERM says,
-                  but 256 while the view rolls with the playhead)
-  YALP_CONVERTER  use only this converter
-  TMPDIR          where converted audio goes (default /var/tmp)
+Converted audio goes to TMPDIR (default /var/tmp).
 ";
 
 pub struct Track {
@@ -71,7 +70,35 @@ fn main() -> ExitCode {
     let mut files = Vec::new();
     let mut options = true;
     let mut play = true;
-    for a in std::env::args_os().skip(1) {
+    let mut colors = "";
+    let mut converter = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(a) = args.next() {
+        // Options with a value: `--name value` or `--name=value`.
+        let (name, value) = match a.to_str().and_then(|a| a.split_once('=')) {
+            Some((name, value)) => (Some(name), Some(value.into())),
+            None => (a.to_str(), None),
+        };
+        let choices: &[&'static str] = match name {
+            Some("--colors") if options => &["24bit", "256"],
+            Some("--converter") if options => &convert::TOOLS,
+            _ => &[],
+        };
+        if let (Some(name), false) = (name, choices.is_empty()) {
+            let value = value.or_else(|| args.next());
+            let Some(&choice) = choices
+                .iter()
+                .find(|c| value.as_deref() == Some(c.as_ref()))
+            else {
+                eprintln!("yalp: {name} needs one of: {}", choices.join(", "));
+                return ExitCode::from(2);
+            };
+            match name {
+                "--colors" => colors = choice,
+                _ => converter = Some(choice),
+            }
+            continue;
+        }
         match a.to_str() {
             Some("--") if options => options = false,
             Some("-n" | "--noautoplay") if options => play = false,
@@ -95,7 +122,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    let opened = match convert::open_all(&files) {
+    let opened = match convert::open_all(&files, converter) {
         Ok(o) => o,
         Err(errors) => {
             errors.iter().for_each(|e| eprintln!("yalp: {e}"));
@@ -134,7 +161,7 @@ fn main() -> ExitCode {
         leave();
         hook(p);
     }));
-    let mut app = App::new(tracks);
+    let mut app = App::new(tracks, colors);
     if play {
         app.act(app::Action::PlayPause);
     }

@@ -4,6 +4,8 @@
 
 ### Changed
 - Playback starts at once. `-n` or `--noautoplay` prevents that
+- The options `--colors` and `--converter` replace the environment variables
+  `YALP_COLORS` and `YALP_CONVERTER`, which have no effect any more
 
 ### Added
 - Long FLAC and MP3 files open several times faster: several ffmpegs decode a

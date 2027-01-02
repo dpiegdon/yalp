@@ -24,7 +24,7 @@ fn track(name: &str, ch: u16, rate: u32, s: &[i16]) -> Track {
 impl Rig {
     fn new(tracks: Vec<Track>, w: u16, h: u16) -> Rig {
         let mut r = Rig {
-            app: App::new(Arc::new(tracks)),
+            app: App::new(Arc::new(tracks), ""),
             term: Terminal::new(TestBackend::new(w, h)).unwrap(),
         };
         r.draw();
@@ -636,7 +636,7 @@ fn switch_colors() {
     (r.app.full_color_supported, r.app.colors) = (false, Colors::Few);
     r.keys("C");
     assert_eq!(r.app.colors, Colors::Few);
-    assert!(r.draw().contains("YALP_COLORS=24bit"));
+    assert!(r.draw().contains("--colors 24bit"));
 }
 
 #[test]

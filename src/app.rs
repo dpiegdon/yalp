@@ -379,7 +379,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(tracks: Arc<Vec<Track>>) -> App {
+    /// `colors` is the value of `--colors`, or empty.
+    pub fn new(tracks: Arc<Vec<Track>>, colors: &str) -> App {
         let rate = crate::timeline_rate(&tracks);
         let len = tracks
             .iter()
@@ -399,9 +400,8 @@ impl App {
                 })
             })
             .collect();
-        let var = |n| std::env::var(n).unwrap_or_default();
-        let (full_color_supported, colors) =
-            crate::ui::color_support(&var("YALP_COLORS"), &var("COLORTERM"));
+        let colorterm = std::env::var("COLORTERM").unwrap_or_default();
+        let (full_color_supported, colors) = crate::ui::color_support(colors, &colorterm);
         App {
             engine: Engine::new(tracks.clone(), rate),
             rate: rate as f64,
@@ -1074,7 +1074,7 @@ impl App {
                 self.say(&text);
             }
             Action::Colors if !self.full_color_supported => {
-                self.say("no 24-bit colour detected; if there is, set YALP_COLORS=24bit")
+                self.say("no 24-bit colour detected; if there is, start with --colors 24bit")
             }
             Action::Colors => {
                 let (next, text) = match self.colors {
