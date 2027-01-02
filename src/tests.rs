@@ -774,3 +774,21 @@ fn buttons_have_keys() {
         }
     }
 }
+
+/// Clippy finds nothing to complain about.
+#[test]
+fn lint() {
+    let cargo = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO"))
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+    };
+    if !cargo(&["clippy", "--version"]).is_ok_and(|o| o.status.success()) {
+        eprintln!("clippy is not installed");
+        return;
+    }
+    let out = cargo(&["clippy", "-q", "--all-targets", "--", "-D", "warnings"]).unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}");
+}

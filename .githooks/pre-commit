@@ -1,0 +1,12 @@
+#!/bin/sh
+# Format Rust code before each commit. To enable:
+#   git config core.hooksPath .githooks
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+[ -n "$staged" ] || exit 0
+if [ -n "$(git diff --name-only -- $staged)" ]; then
+	# Adding these again would commit more than was asked for.
+	cargo fmt --check >/dev/null && exit 0
+	echo "Partly staged files need formatting: run cargo fmt and stage again." >&2
+	exit 1
+fi
+cargo fmt && git add -- $staged
