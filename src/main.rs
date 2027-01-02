@@ -38,14 +38,15 @@ use wav::Wav;
 const USAGE: &str = "\
 yalp: fast, read-only multitrack audio player for the terminal
 
-usage: yalp FILE...
+usage: yalp [-n] FILE...
 
 Several files open as stacked tracks. WAV is read directly; anything else is
 converted to a temporary WAV with the first of ffmpeg, mpv, mplayer, vlc or sox
 that works. Press ? inside for the keys.
 
-  -h, --help      show this
-  -V, --version   show the version
+  -n, --noautoplay  do not start to play at once
+  -h, --help        show this
+  -V, --version     show the version
 
 environment:
   YALP_COLORS     24bit or 256, for spectrograms (default: as COLORTERM says,
@@ -69,9 +70,11 @@ pub fn timeline_rate(tracks: &[Track]) -> u32 {
 fn main() -> ExitCode {
     let mut files = Vec::new();
     let mut options = true;
+    let mut play = true;
     for a in std::env::args_os().skip(1) {
         match a.to_str() {
             Some("--") if options => options = false,
+            Some("-n" | "--noautoplay") if options => play = false,
             Some("-h" | "--help") if options => {
                 print!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -131,7 +134,11 @@ fn main() -> ExitCode {
         leave();
         hook(p);
     }));
-    let result = enter().and_then(|()| run(App::new(tracks)));
+    let mut app = App::new(tracks);
+    if play {
+        app.act(app::Action::PlayPause);
+    }
+    let result = enter().and_then(|()| run(app));
     leave();
     if let Err(e) = result {
         eprintln!("yalp: {e}");

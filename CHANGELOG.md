@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Playback starts at once. `-n` or `--noautoplay` prevents that
+
 ### Added
 - Long FLAC and MP3 files open several times faster: several ffmpegs decode a
   part each. Where the parts meet they are compared, and if they are not

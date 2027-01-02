@@ -19,7 +19,8 @@ A fast, read-only multitrack audio player for the terminal.
 
     target/release/yalp drums.wav bass.flac take3.mp3
 
-`Space` plays, `q` quits, `?` shows all keys.
+It plays at once, unless started with `-n`. `Space` pauses, `q` quits, `?` shows
+all keys.
 
 If your terminal keeps Shift+wheel for itself, Alt+wheel scrolls through time
 as well.
