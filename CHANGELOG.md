@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Long FLAC and MP3 files open several times faster: several ffmpegs decode a
+  part each. Where the parts meet they are compared, and if they are not
+  exactly the same there, the file is converted in one go as before
+
 ## 1.2.0 - 2027-01-01
 
 ### Added
