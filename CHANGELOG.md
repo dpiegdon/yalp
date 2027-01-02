@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 - 2027-01-02
 
 ### Changed
 - Playback starts at once. `-n` or `--noautoplay` prevents that
